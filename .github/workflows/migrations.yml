@@ -42,4 +42,4 @@ jobs:
       - name: Test billing transactions against Postgres
         env:
           STRIPE_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/stripe_test?sslmode=disable
-        run: go test -race -v ./internal/service ./internal/db -run 'TestStripeEvent|TestBillingRPCsRequireM2M|TestPlayPostgres' -count=1
+        run: go test -race -v ./internal/service ./internal/db ./internal/sync -run 'TestStripeEvent|TestBillingRPCsRequireM2M|TestPlayPostgres|TestAIPostgres|TestTagDedupPostgres|TestSyncPostgres' -count=1
