@@ -343,34 +343,16 @@ func (s *NotesService) DeleteNote(ctx context.Context, req *pb.DeleteNoteRequest
 		return nil, err
 	}
 
-	images, err := s.db.GetImagesByNoteID(ctx, req.Id)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to get images for note: %v", err)
-	}
-
-	audios, err := s.db.GetAudiosByNoteID(ctx, req.Id)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to get audios for note: %v", err)
-	}
-
-	deleted, err := s.db.DeleteNote(ctx, req.UserId, req.Id)
+	deleted, objects, err := s.db.DeleteNoteWithMedia(ctx, req.UserId, req.Id)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to delete note: %v", err)
 	}
 
 	l := logging.FromContext(ctx)
-	if deleted && s.storage != nil {
-		for _, img := range images {
-			if err := s.storage.DeleteImage(ctx, img.GCSObjectName); err != nil {
-				l.Errorw("failed to delete image from GCS", "object_name", img.GCSObjectName, zap.Error(err))
-			}
-		}
-	}
-
-	if deleted && s.storage != nil {
-		for _, aud := range audios {
-			if err := s.storage.DeleteImage(ctx, aud.GCSObjectName); err != nil {
-				l.Errorw("failed to delete audio from GCS", "object_name", aud.GCSObjectName, zap.Error(err))
+	if s.storage != nil {
+		for _, name := range objects {
+			if err := s.storage.DeleteImage(ctx, name); err != nil {
+				l.Errorw("failed to delete media from GCS", "object_name", name, zap.Error(err))
 			}
 		}
 	}

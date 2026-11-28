@@ -181,23 +181,28 @@ func TestDeleteNote_SQL(t *testing.T) {
 	mock.ExpectQuery(`SELECT id FROM "Note" WHERE id = \$1 AND "userId" = \$2 FOR UPDATE`).
 		WithArgs(noteID, userID).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(noteID))
-	for _, table := range []string{"NoteTag", "NoteImage", "NoteAudio"} {
-		mock.ExpectExec(`DELETE FROM "` + table + `" WHERE "noteId" = \$1`).
+	for _, m := range []struct{ table, object string }{{"NoteImage", "img/alice.png"}, {"NoteAudio", "aud/alice.m4a"}} {
+		mock.ExpectQuery(`DELETE FROM "` + m.table + `" WHERE "noteId" = \$1 RETURNING "gcsObjectName"`).
+			WithArgs(noteID).
+			WillReturnRows(sqlmock.NewRows([]string{"gcsObjectName"}).AddRow(m.object))
+	}
+	for _, stmt := range []string{`DELETE FROM "NoteTag" WHERE "noteId" = \$1`, `DELETE FROM "note_tags" WHERE "note_id" = \$1`, `DELETE FROM "Note" WHERE id = \$1`} {
+		mock.ExpectExec(stmt).
 			WithArgs(noteID).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 	}
-	mock.ExpectExec(`DELETE FROM "Note" WHERE id = \$1`).
-		WithArgs(noteID).
-		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
 	ctx := context.Background()
-	deleted, err := db.DeleteNote(ctx, userID, noteID)
+	deleted, objects, err := db.DeleteNoteWithMedia(ctx, userID, noteID)
 	if err != nil {
-		t.Fatalf("DeleteNote: %v", err)
+		t.Fatalf("DeleteNoteWithMedia: %v", err)
 	}
 	if !deleted {
-		t.Error("DeleteNote: want true, got false")
+		t.Error("DeleteNoteWithMedia: want true, got false")
+	}
+	if diff := cmp.Diff([]string{"img/alice.png", "aud/alice.m4a"}, objects); diff != "" {
+		t.Errorf("objects (-want +got):\n%s", diff)
 	}
 
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -546,40 +551,6 @@ func TestAddImageToNote_SQL(t *testing.T) {
 	}
 }
 
-func TestGetImagesByNoteID_SQL(t *testing.T) {
-	sqlDB, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("sqlmock.New: %v", err)
-	}
-	defer func() { _ = sqlDB.Close() }()
-
-	db, err := NewFromConn(sqlDB)
-	if err != nil {
-		t.Fatalf("NewFromConn: %v", err)
-	}
-
-	noteID := "note-by-id"
-	now := time.Now().UTC()
-
-	mock.ExpectQuery(`SELECT (.+) FROM "NoteImage"`).
-		WithArgs(noteID).
-		WillReturnRows(sqlmock.NewRows([]string{"id", colNoteID, colURL, colGCSObjectName, colExtractedText, colMimeType, colCreatedAt}).
-			AddRow("i1", noteID, "u", "g", "", "", now))
-
-	ctx := context.Background()
-	images, err := db.GetImagesByNoteID(ctx, noteID)
-	if err != nil {
-		t.Fatalf("GetImagesByNoteID: %v", err)
-	}
-	if len(images) != 1 || images[0].ID != "i1" {
-		t.Errorf("GetImagesByNoteID: got %+v", images)
-	}
-
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("unfulfilled mock expectations: %v", err)
-	}
-}
-
 func TestAddAudioToNote_SQL(t *testing.T) {
 	sqlDB, mock, err := sqlmock.New()
 	if err != nil {
@@ -611,40 +582,6 @@ func TestAddAudioToNote_SQL(t *testing.T) {
 	err = db.AddAudioToNote(ctx, noteID, audio)
 	if err != nil {
 		t.Fatalf("AddAudioToNote: %v", err)
-	}
-
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("unfulfilled mock expectations: %v", err)
-	}
-}
-
-func TestGetAudiosByNoteID_SQL(t *testing.T) {
-	sqlDB, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("sqlmock.New: %v", err)
-	}
-	defer func() { _ = sqlDB.Close() }()
-
-	db, err := NewFromConn(sqlDB)
-	if err != nil {
-		t.Fatalf("NewFromConn: %v", err)
-	}
-
-	noteID := "note-audios"
-	now := time.Now().UTC()
-
-	mock.ExpectQuery(`SELECT (.+) FROM "NoteAudio"`).
-		WithArgs(noteID).
-		WillReturnRows(sqlmock.NewRows([]string{"id", colNoteID, colURL, colGCSObjectName, colTranscribedText, colMimeType, colCreatedAt}).
-			AddRow("a1", noteID, "u", "g", "", "", now))
-
-	ctx := context.Background()
-	audios, err := db.GetAudiosByNoteID(ctx, noteID)
-	if err != nil {
-		t.Fatalf("GetAudiosByNoteID: %v", err)
-	}
-	if len(audios) != 1 || audios[0].ID != "a1" {
-		t.Errorf("GetAudiosByNoteID: got %+v", audios)
 	}
 
 	if err := mock.ExpectationsWereMet(); err != nil {

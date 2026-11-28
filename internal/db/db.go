@@ -454,7 +454,15 @@ func (db *DB) UpdateNote(ctx context.Context, userID, noteID string, content *st
 
 // DeleteNote deletes a user's note together with its tag links, images, and audio rows.
 func (db *DB) DeleteNote(ctx context.Context, userID, noteID string) (bool, error) {
+	deleted, _, err := db.DeleteNoteWithMedia(ctx, userID, noteID)
+	return deleted, err
+}
+
+// DeleteNoteWithMedia is DeleteNote that also returns the GCS object names of
+// the image and audio rows it removed, read under the same note lock.
+func (db *DB) DeleteNoteWithMedia(ctx context.Context, userID, noteID string) (bool, []string, error) {
 	var deleted bool
+	var objects []string
 	err := db.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var ids []string
 		if err := tx.Raw(`SELECT id FROM "Note" WHERE id = ? AND "userId" = ? FOR UPDATE`, noteID, userID).Scan(&ids).Error; err != nil {
@@ -464,9 +472,18 @@ func (db *DB) DeleteNote(ctx context.Context, userID, noteID string) (bool, erro
 			return nil
 		}
 		for _, stmt := range []string{
+			`DELETE FROM "NoteImage" WHERE "noteId" = ? RETURNING "gcsObjectName"`,
+			`DELETE FROM "NoteAudio" WHERE "noteId" = ? RETURNING "gcsObjectName"`,
+		} {
+			var names []string
+			if err := tx.Raw(stmt, noteID).Scan(&names).Error; err != nil {
+				return fmt.Errorf("failed to delete note media: %w", err)
+			}
+			objects = append(objects, names...)
+		}
+		for _, stmt := range []string{
 			`DELETE FROM "NoteTag" WHERE "noteId" = ?`,
-			`DELETE FROM "NoteImage" WHERE "noteId" = ?`,
-			`DELETE FROM "NoteAudio" WHERE "noteId" = ?`,
+			`DELETE FROM "note_tags" WHERE "note_id" = ?`,
 			`DELETE FROM "Note" WHERE id = ?`,
 		} {
 			if err := tx.Exec(stmt, noteID).Error; err != nil {
@@ -476,7 +493,10 @@ func (db *DB) DeleteNote(ctx context.Context, userID, noteID string) (bool, erro
 		deleted = true
 		return nil
 	})
-	return deleted, err
+	if err != nil {
+		return false, nil, err
+	}
+	return deleted, objects, nil
 }
 
 // AddImageToNote adds an image to a note
@@ -496,16 +516,6 @@ func (db *DB) AddImageToNote(ctx context.Context, noteID string, image *NoteImag
 	})
 }
 
-// GetImagesByNoteID retrieves images for a note for deletion purposes
-func (db *DB) GetImagesByNoteID(ctx context.Context, noteID string) ([]NoteImage, error) {
-	var images []NoteImage
-	err := db.conn.WithContext(ctx).Where(`"noteId" = ?`, noteID).Find(&images).Error
-	if err != nil {
-		return nil, fmt.Errorf("failed to get images: %w", err)
-	}
-	return images, nil
-}
-
 // AddAudioToNote adds an audio file to a note
 func (db *DB) AddAudioToNote(ctx context.Context, noteID string, audio *NoteAudio) error {
 	audio.NoteID = noteID
@@ -521,16 +531,6 @@ func (db *DB) AddAudioToNote(ctx context.Context, noteID string, audio *NoteAudi
 		}
 		return nil
 	})
-}
-
-// GetAudiosByNoteID retrieves audio files for a note for deletion purposes
-func (db *DB) GetAudiosByNoteID(ctx context.Context, noteID string) ([]NoteAudio, error) {
-	var audios []NoteAudio
-	err := db.conn.WithContext(ctx).Where(`"noteId" = ?`, noteID).Find(&audios).Error
-	if err != nil {
-		return nil, fmt.Errorf("failed to get audios: %w", err)
-	}
-	return audios, nil
 }
 
 // ListTags retrieves all tags for a user with usage counts

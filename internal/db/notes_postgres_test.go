@@ -118,9 +118,23 @@ func TestNotesPostgresDeleteNoteWithMedia(t *testing.T) {
 		t.Fatalf("bob's delete touched alice's note: %+v, %v", got, err)
 	}
 
-	deleted, err := d.DeleteNote(ctx, alice, note.ID)
+	if _, err := conn.ExecContext(ctx, `INSERT INTO "note_tags" ("note_id", "tag_id") SELECT $1, "tagId" FROM "NoteTag" WHERE "noteId" = $1`, note.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, objects, err := d.DeleteNoteWithMedia(ctx, alice, note.ID)
 	if err != nil || !deleted {
-		t.Fatalf("DeleteNote = %v, %v", deleted, err)
+		t.Fatalf("DeleteNoteWithMedia = %v, %v", deleted, err)
+	}
+	if diff := cmp.Diff([]string{"notes/i", "notes/a"}, objects); diff != "" {
+		t.Errorf("deleted objects (-want +got):\n%s", diff)
+	}
+	var legacy int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM "note_tags" WHERE "note_id" = $1`, note.ID).Scan(&legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy != 0 {
+		t.Errorf("note_tags rows left = %d", legacy)
 	}
 	for _, table := range []string{"NoteTag", "NoteImage", "NoteAudio"} {
 		var n int
