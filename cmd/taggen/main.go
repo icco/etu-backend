@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.icco.me/etu-backend/internal/ai"
+	"go.icco.me/etu-backend/internal/auth"
 	"go.icco.me/etu-backend/internal/db"
 	"go.icco.me/etu-backend/internal/logger"
 	"go.icco.me/etu-backend/internal/storage"
@@ -65,6 +66,11 @@ func run(log *zap.SugaredLogger) error {
 		return err
 	}
 
+	paywall, err := auth.NewPaywallFromEnv()
+	if err != nil {
+		return err
+	}
+
 	aiClient, err := ai.NewClient(geminiProject, os.Getenv("GEMINI_LOCATION"))
 	if err != nil {
 		return fmt.Errorf("failed to initialize AI client: %w", err)
@@ -95,6 +101,7 @@ func run(log *zap.SugaredLogger) error {
 	if err != nil {
 		return fmt.Errorf("failed to connect to database: %w", err)
 	}
+	database.SetPaywallGrace(paywall.Grace)
 	defer func() {
 		if err := database.Close(); err != nil {
 			log.Errorw("error closing database", zap.Error(err))
@@ -248,7 +255,7 @@ func processImagesWithoutText(ctx context.Context, database *db.DB, aiClient *ai
 			if dryRun {
 				return nil
 			}
-			if err := database.UpdateImageExtractedText(ctx, img.ID, text); err != nil {
+			if err := database.CompleteImageOCR(ctx, img.ID, text); err != nil {
 				l.Errorw("failed to update image extracted text", "image_id", img.ID, zap.Error(err))
 				return err
 			}
@@ -290,7 +297,7 @@ func processAudiosWithoutTranscription(ctx context.Context, database *db.DB, aiC
 			if dryRun {
 				return nil
 			}
-			if err := database.UpdateAudioTranscribedText(ctx, aud.ID, text); err != nil {
+			if err := database.CompleteAudioTranscription(ctx, aud.ID, text); err != nil {
 				l.Errorw("failed to update audio transcribed text", "audio_id", aud.ID, zap.Error(err))
 				return err
 			}
@@ -409,7 +416,7 @@ func generateTagsForUser(ctx context.Context, database *db.DB, userID string, ai
 			continue
 		}
 
-		if !aiAllowed {
+		if !aiAllowed || note.AITaggedAt != nil {
 			continue
 		}
 
@@ -433,25 +440,30 @@ func generateTagsForUser(ctx context.Context, database *db.DB, userID string, ai
 
 		newTags := tagging.SelectGeneratedTags(generatedTags, existingNoteTagNames, existingTagNames, maxNewTags)
 
-		if len(newTags) == 0 {
+		if len(newTags) > 0 {
+			l.Infow("adding tags to note",
+				"note_id", note.ID,
+				"new_tags", newTags,
+				"count", len(newTags),
+				"dry_run", dryRun)
+
+			if !dryRun {
+				if err := database.AddTagsToNote(ctx, userID, note.ID, newTags); err != nil {
+					l.Errorw("failed to add tags to note", "note_id", note.ID, zap.Error(err))
+					result.Errors++
+					continue
+				}
+			}
+			result.TagsAdded += len(newTags)
+		}
+
+		if dryRun {
 			continue
 		}
-
-		l.Infow("adding tags to note",
-			"note_id", note.ID,
-			"new_tags", newTags,
-			"count", len(newTags),
-			"dry_run", dryRun)
-
-		if !dryRun {
-			if err := database.AddTagsToNote(ctx, userID, note.ID, newTags); err != nil {
-				l.Errorw("failed to add tags to note", "note_id", note.ID, zap.Error(err))
-				result.Errors++
-				continue
-			}
+		if err := database.MarkNoteAITagged(ctx, note.ID); err != nil {
+			l.Errorw("failed to mark note AI tagged", "note_id", note.ID, zap.Error(err))
+			result.Errors++
 		}
-
-		result.TagsAdded += len(newTags)
 	}
 
 	return result, nil
