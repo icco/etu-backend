@@ -127,6 +127,7 @@ func expectSavedNote(mock sqlmock.Sqlmock, update bool, id *savedNoteID) {
 	mock.ExpectCommit()
 	mock.ExpectQuery(`FROM "Tag"`).WillReturnRows(sqlmock.NewRows([]string{"id", "name"}))
 	mock.ExpectQuery(`FROM "NoteImage"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery(`FROM "NoteAudio"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 }
 
 func TestAttachmentPartialFailure(t *testing.T) {

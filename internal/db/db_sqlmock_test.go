@@ -177,11 +177,17 @@ func TestDeleteNote_SQL(t *testing.T) {
 	userID := testUserID
 	noteID := testNoteID
 
-	// GORM may run in a transaction; postgres driver can trigger Begin.
-	// DELETE FROM "Note" WHERE id = $1 AND colUserID = $2
 	mock.ExpectBegin()
-	mock.ExpectExec(`DELETE FROM "Note"`).
+	mock.ExpectQuery(`SELECT id FROM "Note" WHERE id = \$1 AND "userId" = \$2 FOR UPDATE`).
 		WithArgs(noteID, userID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(noteID))
+	for _, table := range []string{"NoteTag", "NoteImage", "NoteAudio"} {
+		mock.ExpectExec(`DELETE FROM "` + table + `" WHERE "noteId" = \$1`).
+			WithArgs(noteID).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	mock.ExpectExec(`DELETE FROM "Note" WHERE id = \$1`).
+		WithArgs(noteID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
@@ -212,9 +218,9 @@ func TestDeleteNote_NotFound(t *testing.T) {
 	}
 
 	mock.ExpectBegin()
-	mock.ExpectExec(`DELETE FROM "Note"`).
+	mock.ExpectQuery(`SELECT id FROM "Note"`).
 		WithArgs("note-missing", testUserID).
-		WillReturnResult(sqlmock.NewResult(0, 0))
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectCommit()
 
 	ctx := context.Background()
@@ -303,18 +309,18 @@ func TestGetNote_SQL(t *testing.T) {
 			colExternalID, colNotionUUID, colLastSyncedToNotion,
 		}).AddRow(noteID, "hello world", now, now, userID, nil, nil, nil))
 
-	// 2) getNoteTags: JOIN Tag with NoteTag WHERE noteId = $1
 	mock.ExpectQuery(`SELECT (.+) FROM "Tag"`).
 		WithArgs(noteID).
-		WillReturnRows(sqlmock.NewRows([]string{"id", colName, colCreatedAt, colUserID}).
-			AddRow("tag-1", tagWork, now, userID))
-
-	// 3) getNoteImages: SELECT * FROM "NoteImage" WHERE colNoteID = $1
+		WillReturnRows(sqlmock.NewRows([]string{"note_id", "id", colName, colCreatedAt, colUserID}).
+			AddRow(noteID, "tag-1", tagWork, now, userID))
 	mock.ExpectQuery(`SELECT (.+) FROM "NoteImage"`).
 		WithArgs(noteID).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", colNoteID, colURL, colGCSObjectName, colExtractedText, colMimeType, colCreatedAt,
 		}))
+	mock.ExpectQuery(`SELECT (.+) FROM "NoteAudio"`).
+		WithArgs(noteID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", colNoteID}).AddRow("audio-1", noteID))
 
 	ctx := context.Background()
 	note, err := db.GetNote(ctx, userID, noteID)
@@ -333,6 +339,9 @@ func TestGetNote_SQL(t *testing.T) {
 	}
 	if len(note.Images) != 0 {
 		t.Errorf("note.Images = %+v", note.Images)
+	}
+	if len(note.Audios) != 1 || note.Audios[0].ID != "audio-1" {
+		t.Errorf("note.Audios = %+v", note.Audios)
 	}
 
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -381,6 +390,9 @@ func TestListNotes_SQL(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", colNoteID, colURL, colGCSObjectName, colExtractedText, colMimeType, colCreatedAt,
 		}))
+	mock.ExpectQuery(`SELECT (.+) FROM "NoteAudio"`).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id", colNoteID}))
 
 	ctx := context.Background()
 	notes, total, err := db.ListNotes(ctx, userID, "", nil, "", "", 10, 0)
@@ -429,14 +441,15 @@ func TestCreateNote_SQL(t *testing.T) {
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
-	// getNoteTags
 	mock.ExpectQuery(`SELECT (.+) FROM "Tag"`).
 		WithArgs(sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"id", colName, colCreatedAt, colUserID}))
-	// getNoteImages
 	mock.ExpectQuery(`SELECT (.+) FROM "NoteImage"`).
 		WithArgs(sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"id", colNoteID, colURL, colGCSObjectName, colExtractedText, colMimeType, colCreatedAt}))
+	mock.ExpectQuery(`SELECT (.+) FROM "NoteAudio"`).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id", colNoteID}))
 
 	ctx := context.Background()
 	note, err := db.CreateNote(ctx, userID, "hello", nil)
@@ -1159,23 +1172,22 @@ func TestAddTagsToNote_SQL(t *testing.T) {
 	userID, noteID := testUserID, testNoteID
 	now := time.Now().UTC()
 
-	// Transaction: BEGIN, SELECT note, SELECT tag (not found), INSERT tag, SELECT NoteTag (not found), INSERT NoteTag, COMMIT
 	mock.ExpectBegin()
 	mock.ExpectQuery(`FOR SHARE`).WithArgs(userID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(userID))
 	mock.ExpectQuery(`SELECT (.+) FROM "Note"`).
 		WithArgs(noteID, userID, 1).
 		WillReturnRows(sqlmock.NewRows([]string{"id", colContent, colCreatedAt, colUpdatedAt, colUserID, colExternalID, colNotionUUID, colLastSyncedToNotion}).
 			AddRow(noteID, "c", now, now, userID, nil, nil, nil))
+	mock.ExpectExec(`SELECT pg_advisory_xact_lock`).
+		WithArgs(tagLockNamespace, userID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT (.+) FROM "Tag"`).
-		WithArgs(userID, tagWork, 1).
+		WithArgs(userID, tagWork).
 		WillReturnRows(sqlmock.NewRows([]string{"id", colName, colCreatedAt, colUserID}))
 	mock.ExpectExec(`INSERT INTO "Tag"`).
 		WithArgs(sqlmock.AnyArg(), tagWork, sqlmock.AnyArg(), userID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(`SELECT (.+) FROM "NoteTag"`).
-		WithArgs(noteID, sqlmock.AnyArg(), 1).
-		WillReturnRows(sqlmock.NewRows([]string{colNoteID, "tagId"}))
-	mock.ExpectExec(`INSERT INTO "NoteTag"`).
+	mock.ExpectExec(`INSERT INTO "NoteTag" (.+) ON CONFLICT DO NOTHING`).
 		WithArgs(noteID, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE "Note"`).
@@ -1362,6 +1374,9 @@ func TestGetRandomNotes_SQL(t *testing.T) {
 	mock.ExpectQuery(`SELECT (.+) FROM "NoteImage"`).
 		WithArgs(sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"id", colNoteID, colURL, colGCSObjectName, colExtractedText, colMimeType, colCreatedAt}))
+	mock.ExpectQuery(`SELECT (.+) FROM "NoteAudio"`).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id", colNoteID}))
 
 	ctx := context.Background()
 	notes, err := db.GetRandomNotes(ctx, userID, 5)
@@ -1397,9 +1412,9 @@ func TestGetStats_SQL(t *testing.T) {
 	mock.ExpectQuery(`SELECT count\(.+\) FROM "Tag"`).
 		WithArgs(userID).
 		WillReturnRows(sqlmock.NewRows([]string{colCount}).AddRow(10))
-	mock.ExpectQuery(`SELECT (.+) FROM "Note"`).
-		WithArgs(userID, 1000).
-		WillReturnRows(sqlmock.NewRows([]string{colContent}).AddRow("one two three"))
+	mock.ExpectQuery(`SELECT count\(\*\) FROM "Note", regexp_matches`).
+		WithArgs(userID).
+		WillReturnRows(sqlmock.NewRows([]string{colCount}).AddRow(3))
 
 	ctx := context.Background()
 	blips, tags, words, err := db.GetStats(ctx, userID)
