@@ -337,16 +337,14 @@ func (s *NotesService) DeleteNote(ctx context.Context, req *pb.DeleteNoteRequest
 		return nil, err
 	}
 
-	l := logging.FromContext(ctx)
-
 	images, err := s.db.GetImagesByNoteID(ctx, req.Id)
 	if err != nil {
-		l.Warnw("failed to get images for note before deletion", "note_id", req.Id, zap.Error(err))
+		return nil, status.Errorf(codes.Internal, "failed to get images for note: %v", err)
 	}
 
 	audios, err := s.db.GetAudiosByNoteID(ctx, req.Id)
 	if err != nil {
-		l.Warnw("failed to get audios for note before deletion", "note_id", req.Id, zap.Error(err))
+		return nil, status.Errorf(codes.Internal, "failed to get audios for note: %v", err)
 	}
 
 	deleted, err := s.db.DeleteNote(ctx, req.UserId, req.Id)
@@ -354,6 +352,7 @@ func (s *NotesService) DeleteNote(ctx context.Context, req *pb.DeleteNoteRequest
 		return nil, status.Errorf(codes.Internal, "failed to delete note: %v", err)
 	}
 
+	l := logging.FromContext(ctx)
 	if deleted && s.storage != nil {
 		for _, img := range images {
 			if err := s.storage.DeleteImage(ctx, img.GCSObjectName); err != nil {

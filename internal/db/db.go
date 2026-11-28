@@ -1089,7 +1089,7 @@ func (db *DB) AddTagsToNote(ctx context.Context, userID, noteID string, tagNames
 		}
 		// Verify note ownership
 		var note Note
-		result := tx.Where(`id = ? AND "userId" = ?`, noteID, userID).First(&note)
+		result := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(`id = ? AND "userId" = ?`, noteID, userID).First(&note)
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("note not found")
 		}
