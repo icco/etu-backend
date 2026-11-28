@@ -314,6 +314,9 @@ func (s *NotesService) UpdateNote(ctx context.Context, req *pb.UpdateNoteRequest
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to reload note: %v", err)
 	}
+	if note == nil {
+		return nil, status.Error(codes.NotFound, "note not found")
+	}
 
 	return &pb.UpdateNoteResponse{
 		Note: s.noteToProto(ctx, note),
@@ -462,6 +465,7 @@ func (s *NotesService) GetRandomNotes(ctx context.Context, req *pb.GetRandomNote
 	if count <= 0 {
 		count = 5 // Default to 5 notes
 	}
+	count = min(count, MaxNotesLimit)
 
 	notes, err := s.db.GetRandomNotes(ctx, req.UserId, count)
 	if err != nil {
