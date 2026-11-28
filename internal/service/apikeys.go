@@ -4,10 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 
+	"go.icco.me/etu-backend/internal/auth"
 	"go.icco.me/etu-backend/internal/db"
 	pb "go.icco.me/etu-backend/proto"
-	"go.icco.me/gutil/logging"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -22,7 +23,8 @@ import (
 //nolint:revive // proto-generated naming
 type ApiKeysService struct {
 	pb.UnimplementedApiKeysServiceServer
-	db *db.DB
+	db       *db.DB
+	verifier *auth.Authenticator
 }
 
 // NewApiKeysService creates a new ApiKeysService.
@@ -30,6 +32,11 @@ type ApiKeysService struct {
 //nolint:revive // proto-generated naming
 func NewApiKeysService(database *db.DB) *ApiKeysService {
 	return &ApiKeysService{db: database}
+}
+
+// SetVerifier sets the authenticator VerifyApiKey shares with the auth interceptor.
+func (s *ApiKeysService) SetVerifier(v *auth.Authenticator) {
+	s.verifier = v
 }
 
 // CreateApiKey creates a new API key for a user.
@@ -133,44 +140,22 @@ func (s *ApiKeysService) DeleteApiKey(ctx context.Context, req *pb.DeleteApiKeyR
 
 // VerifyApiKey verifies an API key and returns the associated user ID.
 //
-//nolint:revive,contextcheck // proto-generated naming; background goroutine intentionally detached from request context
+//nolint:revive // proto-generated naming
 func (s *ApiKeysService) VerifyApiKey(ctx context.Context, req *pb.VerifyApiKeyRequest) (*pb.VerifyApiKeyResponse, error) {
 	if req.RawKey == "" {
 		return nil, status.Error(codes.InvalidArgument, "raw_key is required")
 	}
-
-	// Validate key format
-	if len(req.RawKey) < 12 || req.RawKey[:4] != "etu_" {
+	if s.verifier == nil {
+		return nil, status.Error(codes.Internal, "API key verifier not configured")
+	}
+	userID, err := s.verifier.VerifyAPIKey(ctx, req.RawKey)
+	if errors.Is(err, auth.ErrInvalidAPIKey) {
 		return &pb.VerifyApiKeyResponse{Valid: false}, nil
 	}
-
-	// Extract prefix for lookup
-	keyPrefix := req.RawKey[:12]
-
-	// Get potential matching keys
-	keys, err := s.db.GetApiKeysByPrefix(ctx, keyPrefix)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to query API keys: %v", err)
+		return nil, status.Errorf(codes.Internal, "failed to verify API key: %v", err)
 	}
-
-	// Check each potential match
-	for _, k := range keys {
-		if err := bcrypt.CompareHashAndPassword([]byte(k.KeyHash), []byte(req.RawKey)); err == nil {
-			// Detach from request ctx but preserve the logger so the async
-			// audit write stays correlated.
-			bgCtx := logging.NewContext(context.Background(), logging.FromContext(ctx))
-			go func(keyID string) {
-				_ = s.db.UpdateApiKeyLastUsed(bgCtx, keyID)
-			}(k.ID)
-
-			return &pb.VerifyApiKeyResponse{
-				Valid:  true,
-				UserId: &k.UserID,
-			}, nil
-		}
-	}
-
-	return &pb.VerifyApiKeyResponse{Valid: false}, nil
+	return &pb.VerifyApiKeyResponse{Valid: true, UserId: &userID}, nil
 }
 
 // apiKeyToProto converts a db.ApiKey to a protobuf ApiKey

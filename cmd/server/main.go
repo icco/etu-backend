@@ -111,15 +111,10 @@ func run(log *zap.SugaredLogger) error {
 
 	log.Infow("database initialized")
 
-	authenticator, err := auth.New()
+	authenticator, err := auth.NewFromDB(database)
 	if err != nil {
 		return fmt.Errorf("failed to initialize authenticator: %w", err)
 	}
-	defer func() {
-		if err := authenticator.Close(); err != nil {
-			log.Errorw("error closing authenticator", zap.Error(err))
-		}
-	}()
 	log.Infow("authenticator initialized")
 
 	var storageClient *storage.Client
@@ -181,6 +176,7 @@ func run(log *zap.SugaredLogger) error {
 	tagsService := service.NewTagsService(database)
 	authService := service.NewAuthService(database)
 	apiKeysService := service.NewApiKeysService(database)
+	apiKeysService.SetVerifier(authenticator)
 	userSettingsService := service.NewUserSettingsService(database, storageClient, imgixDomain)
 	statsService := service.NewStatsService(database)
 
