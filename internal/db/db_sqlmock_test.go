@@ -1124,9 +1124,10 @@ func TestGetNotesWithFewTags_SQL(t *testing.T) {
 	mock.ExpectQuery(`SELECT (.+) FROM "Note"`).
 		WithArgs(userID, 2).
 		WillReturnRows(sqlmock.NewRows([]string{"id", colContent, colCreatedAt, colUpdatedAt, colUserID, colExternalID, colNotionUUID, colLastSyncedToNotion}).
-			AddRow(noteID, colContent, now, now, userID, nil, nil, nil))
+			AddRow(noteID, colContent, now, now, userID, nil, nil, nil).
+			AddRow("note-two", colContent, now, now, userID, nil, nil, nil))
 	mock.ExpectQuery(`SELECT (.+) FROM "Tag"`).
-		WithArgs(noteID).
+		WithArgs(noteID, "note-two").
 		WillReturnRows(sqlmock.NewRows([]string{"id", colName, colCreatedAt, colUserID}))
 
 	ctx := context.Background()
@@ -1134,7 +1135,7 @@ func TestGetNotesWithFewTags_SQL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetNotesWithFewTags: %v", err)
 	}
-	if len(notes) != 1 || notes[0].ID != noteID {
+	if len(notes) != 2 || notes[0].ID != noteID {
 		t.Errorf("GetNotesWithFewTags: got %+v", notes)
 	}
 
