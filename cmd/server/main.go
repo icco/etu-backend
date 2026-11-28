@@ -17,6 +17,7 @@ import (
 	"go.icco.me/etu-backend/internal/ai"
 	"go.icco.me/etu-backend/internal/auth"
 	"go.icco.me/etu-backend/internal/billing"
+	"go.icco.me/etu-backend/internal/crypto"
 	"go.icco.me/etu-backend/internal/db"
 	"go.icco.me/etu-backend/internal/logger"
 	"go.icco.me/etu-backend/internal/service"
@@ -110,6 +111,10 @@ func run(log *zap.SugaredLogger) error {
 	}()
 
 	log.Infow("database initialized")
+
+	if err := crypto.LoadEncryptionKey(rootCtx); err != nil {
+		return fmt.Errorf("failed to load encryption key: %w", err)
+	}
 
 	authenticator, err := auth.NewFromDB(database)
 	if err != nil {

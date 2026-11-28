@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"time"
 
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
@@ -18,11 +19,20 @@ import (
 	"go.uber.org/zap"
 )
 
+// ErrNotConfigured is returned when GCP_SECRET_NAME is unset, so secrets are stored as plaintext.
+var ErrNotConfigured = errors.New("GCP_SECRET_NAME environment variable not set")
+
+const (
+	keyFetchTimeout = 10 * time.Second
+	keyRetryBackoff = 30 * time.Second
+)
+
 var (
-	encryptionKey     []byte
-	encryptionKeyErr  error
-	encryptionKeyOnce sync.Once
-	keyErrLogOnce     sync.Once
+	keyMu          sync.Mutex
+	encryptionKey  []byte
+	lastKeyErr     error
+	lastKeyAttempt time.Time
+	keyErrLogOnce  sync.Once
 )
 
 // DecryptOrPlaintext decrypts a stored secret, returning it unchanged if it
@@ -52,29 +62,52 @@ func DecryptOrPlaintext(ctx context.Context, stored string) string {
 	return decrypted
 }
 
+// LoadEncryptionKey fetches the encryption key now so a server can fail fast at
+// startup. It returns nil when encryption is not configured.
+func LoadEncryptionKey(ctx context.Context) error {
+	_, err := loadKey(ctx, true)
+	if errors.Is(err, ErrNotConfigured) {
+		return nil
+	}
+	return err
+}
+
 // GetEncryptionKey retrieves the encryption key from GCP Secret Manager.
-// The key should be a base64-encoded 32-byte key for AES-256.
-// Results are cached after the first call.
+// The key should be a base64-encoded 32-byte key for AES-256. Only a
+// successful fetch is cached; failures are retried after keyRetryBackoff.
 func GetEncryptionKey() ([]byte, error) {
-	encryptionKeyOnce.Do(func() {
-		secretName := os.Getenv("GCP_SECRET_NAME")
-		if secretName == "" {
-			encryptionKeyErr = errors.New("GCP_SECRET_NAME environment variable not set")
-			return
-		}
+	return loadKey(context.Background(), false)
+}
 
-		encryptionKey, encryptionKeyErr = getKeyFromGCP(secretName)
-	})
-
-	return encryptionKey, encryptionKeyErr
+func loadKey(ctx context.Context, force bool) ([]byte, error) {
+	keyMu.Lock()
+	defer keyMu.Unlock()
+	if encryptionKey != nil {
+		return encryptionKey, nil
+	}
+	secretName := os.Getenv("GCP_SECRET_NAME")
+	if secretName == "" {
+		return nil, ErrNotConfigured
+	}
+	if !force && lastKeyErr != nil && time.Since(lastKeyAttempt) < keyRetryBackoff {
+		return nil, lastKeyErr
+	}
+	ctx, cancel := context.WithTimeout(ctx, keyFetchTimeout)
+	defer cancel()
+	key, err := getKeyFromGCP(ctx, secretName)
+	lastKeyAttempt = time.Now()
+	lastKeyErr = err
+	if err != nil {
+		return nil, err
+	}
+	encryptionKey = key
+	return key, nil
 }
 
 // getKeyFromGCP retrieves the encryption key from GCP Secret Manager.
 // secretName should be in format: projects/PROJECT_ID/secrets/SECRET_NAME/versions/VERSION
 // or projects/PROJECT_ID/secrets/SECRET_NAME (uses latest version)
-func getKeyFromGCP(secretName string) ([]byte, error) {
-	ctx := context.Background()
-
+func getKeyFromGCP(ctx context.Context, secretName string) ([]byte, error) {
 	// Create the client
 	client, err := secretmanager.NewClient(ctx)
 	if err != nil {

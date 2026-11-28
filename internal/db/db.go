@@ -47,20 +47,23 @@ type (
 	NoteAudio = models.NoteAudio
 )
 
-// encryptNotionKey encrypts a Notion API key if encryption is available.
-// If ENCRYPTION_KEY is not set, it logs a warning and returns the plaintext.
-func (db *DB) encryptNotionKey(ctx context.Context, key string) string {
+// encryptNotionKey encrypts a Notion API key. Only when GCP_SECRET_NAME is
+// unset does it log a warning and return the plaintext.
+func (db *DB) encryptNotionKey(ctx context.Context, key string) (string, error) {
 	if key == "" {
-		return ""
+		return "", nil
 	}
 
 	encrypted, err := crypto.Encrypt(key)
+	if errors.Is(err, crypto.ErrNotConfigured) {
+		logging.FromContext(ctx).Warnw("encryption not configured, storing Notion key in plaintext", zap.Error(err))
+		return key, nil
+	}
 	if err != nil {
-		logging.FromContext(ctx).Warnw("failed to encrypt Notion key, storing in plaintext", zap.Error(err))
-		return key
+		return "", fmt.Errorf("failed to encrypt Notion key: %w", err)
 	}
 
-	return encrypted
+	return encrypted, nil
 }
 
 // decryptNotionKey decrypts a Notion API key, falling back to treating it as
@@ -1214,7 +1217,10 @@ func (db *DB) UpdateUserSettingsWithAI(ctx context.Context, userID string, notio
 	}
 	if notionKey != nil {
 		// Encrypt the Notion key before storing
-		encrypted := db.encryptNotionKey(ctx, *notionKey)
+		encrypted, err := db.encryptNotionKey(ctx, *notionKey)
+		if err != nil {
+			return nil, err
+		}
 		updates[colNotionKey] = encrypted
 	}
 	if name != nil {
