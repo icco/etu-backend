@@ -99,24 +99,6 @@ func (db *DB) Close() error {
 	return sqlDB.Close()
 }
 
-// GetDB returns the underlying GORM connection
-func (db *DB) GetDB() *gorm.DB {
-	return db.conn
-}
-
-// GetNoteByNotionPageID finds a note by its Notion page ID (externalId)
-func (db *DB) GetNoteByNotionPageID(userID, pageID string) (*Note, error) {
-	var note Note
-	result := db.conn.Where(`"userId" = ? AND "externalId" = ?`, userID, pageID).First(&note)
-	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return nil, nil
-	}
-	if result.Error != nil {
-		return nil, result.Error
-	}
-	return &note, nil
-}
-
 // GetNoteByNotionUUID finds a note by its Notion UUID (stored in ID property)
 func (db *DB) GetNoteByNotionUUID(userID, notionUUID string) (*Note, error) {
 	var note Note
@@ -253,19 +235,6 @@ func (db *DB) GetNotesNeedingSyncToNotion(userID string) ([]Note, error) {
 	return notes, nil
 }
 
-// GetNoteWithTags returns a note with its tags loaded
-func (db *DB) GetNoteWithTags(noteID string) (*Note, error) {
-	var note Note
-	err := db.conn.
-		Preload("Tags").
-		Where(`id = ?`, noteID).
-		First(&note).Error
-	if err != nil {
-		return nil, err
-	}
-	return &note, nil
-}
-
 // MarkNoteSyncedToNotion updates the note's Notion sync status
 func (db *DB) MarkNoteSyncedToNotion(noteID, pageID, notionUUID string) error {
 	now := time.Now()
@@ -284,15 +253,6 @@ func (db *DB) UpdateNoteNotionSyncTime(noteID string) error {
 	return db.conn.Model(&Note{}).
 		Where(`id = ?`, noteID).
 		Update("lastSyncedToNotion", now).Error
-}
-
-// GetArchivedNotePageIDs returns Notion page IDs for notes that have been
-// soft-deleted but still need to be archived in Notion.
-// Note: This assumes you have a soft-delete mechanism. If not, this is a placeholder.
-func (db *DB) GetArchivedNotePageIDs(_ string) ([]string, error) {
-	// Placeholder: This would query for soft-deleted notes
-	// For now, return empty since we don't have soft-delete implemented
-	return []string{}, nil
 }
 
 // GetUsersWithNotionKeys retrieves all users who have a Notion API key configured
@@ -315,21 +275,3 @@ func (db *DB) GetUsersWithNotionKeys(ctx context.Context) ([]User, error) {
 	return users, nil
 }
 
-// GetUserSettings retrieves user settings for a user
-func (db *DB) GetUserSettings(ctx context.Context, userID string) (*User, error) {
-	var user User
-	result := db.conn.WithContext(ctx).Where(`"id" = ?`, userID).First(&user)
-	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return nil, nil
-	}
-	if result.Error != nil {
-		return nil, result.Error
-	}
-
-	if user.NotionKey != nil && *user.NotionKey != "" {
-		decrypted := db.decryptNotionKey(ctx, *user.NotionKey)
-		user.NotionKey = &decrypted
-	}
-
-	return &user, nil
-}

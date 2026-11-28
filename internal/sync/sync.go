@@ -24,7 +24,6 @@ type notionAPI interface {
 	ListPostsSince(ctx context.Context, since time.Time) ([]*notion.Post, error)
 	CreatePost(ctx context.Context, id, content string, tags []string) (string, error)
 	UpdatePost(ctx context.Context, pageID, content string, tags []string) error
-	ArchivePost(ctx context.Context, pageID string) error
 }
 
 // NewSyncer creates a new Syncer instance.
@@ -48,7 +47,6 @@ type Result struct {
 type ToNotionResult struct {
 	Created  int
 	Updated  int
-	Archived int
 	Errors   int
 	Duration time.Duration
 }
@@ -218,21 +216,6 @@ func (s *Syncer) SyncUserToNotion(ctx context.Context, userID string) (*ToNotion
 
 			result.Updated++
 			l.Infow("updated Notion page", "note_id", note.ID, "page_id", *note.ExternalID)
-		}
-	}
-
-	archivedPageIDs, err := s.db.GetArchivedNotePageIDs(userID)
-	if err != nil {
-		l.Warnw("failed to get archived notes", zap.Error(err))
-	} else {
-		for _, pageID := range archivedPageIDs {
-			if archiveErr := s.notion.ArchivePost(ctx, pageID); archiveErr != nil {
-				l.Errorw("error archiving Notion page", "page_id", pageID, zap.Error(archiveErr))
-				result.Errors++
-				continue
-			}
-			result.Archived++
-			l.Infow("archived Notion page", "page_id", pageID)
 		}
 	}
 

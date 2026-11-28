@@ -36,7 +36,7 @@ func TestNotionKeyNotStoredPlaintextWhenEncryptionConfigured(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(userRowColumns).AddRow("alice", "alice@example.com", nil, "hash", "free", nil, now, nil, nil, nil, now))
 
 	key := "secret_notion_key"
-	_, err = d.UpdateUserSettings(context.Background(), "alice", &key, nil, nil, nil, nil)
+	_, err = d.UpdateUserSettingsWithAI(context.Background(), "alice", &key, nil, nil, nil, nil, nil)
 	if stored == key {
 		t.Fatal("Notion key stored in plaintext")
 	}

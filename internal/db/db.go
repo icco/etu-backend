@@ -503,41 +503,6 @@ func (db *DB) AddImageToNote(ctx context.Context, noteID string, image *NoteImag
 	})
 }
 
-// RemoveImageFromNote removes an image from a note and returns the GCS object name for cleanup
-func (db *DB) RemoveImageFromNote(ctx context.Context, userID, noteID, imageID string) (string, error) {
-	// First verify the note belongs to the user
-	var note Note
-	result := db.conn.WithContext(ctx).Where(`id = ? AND "userId" = ?`, noteID, userID).First(&note)
-	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return "", fmt.Errorf("note not found")
-	}
-	if result.Error != nil {
-		return "", fmt.Errorf("failed to verify note ownership: %w", result.Error)
-	}
-
-	// Get the image to return the GCS object name
-	var image NoteImage
-	result = db.conn.WithContext(ctx).Where(`id = ? AND "noteId" = ?`, imageID, noteID).First(&image)
-	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return "", nil // Image doesn't exist, nothing to delete
-	}
-	if result.Error != nil {
-		return "", fmt.Errorf("failed to get image: %w", result.Error)
-	}
-
-	// Delete the image
-	if err := db.conn.WithContext(ctx).Delete(&image).Error; err != nil {
-		return "", fmt.Errorf("failed to delete image: %w", err)
-	}
-
-	return image.GCSObjectName, nil
-}
-
-// GetNoteImages retrieves all images for a note (public version)
-func (db *DB) GetNoteImages(ctx context.Context, noteID string) ([]NoteImage, error) {
-	return db.getNoteImages(ctx, noteID)
-}
-
 // GetImagesByNoteID retrieves images for a note for deletion purposes
 func (db *DB) GetImagesByNoteID(ctx context.Context, noteID string) ([]NoteImage, error) {
 	var images []NoteImage
@@ -565,36 +530,6 @@ func (db *DB) AddAudioToNote(ctx context.Context, noteID string, audio *NoteAudi
 	})
 }
 
-// RemoveAudioFromNote removes an audio file from a note and returns the GCS object name for cleanup
-func (db *DB) RemoveAudioFromNote(ctx context.Context, userID, noteID, audioID string) (string, error) {
-	// First verify the note belongs to the user
-	var note Note
-	result := db.conn.WithContext(ctx).Where(`id = ? AND "userId" = ?`, noteID, userID).First(&note)
-	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return "", fmt.Errorf("note not found")
-	}
-	if result.Error != nil {
-		return "", fmt.Errorf("failed to verify note ownership: %w", result.Error)
-	}
-
-	// Get the audio to return the GCS object name
-	var audio NoteAudio
-	result = db.conn.WithContext(ctx).Where(`id = ? AND "noteId" = ?`, audioID, noteID).First(&audio)
-	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return "", nil // Audio doesn't exist, nothing to delete
-	}
-	if result.Error != nil {
-		return "", fmt.Errorf("failed to get audio: %w", result.Error)
-	}
-
-	// Delete the audio
-	if err := db.conn.WithContext(ctx).Delete(&audio).Error; err != nil {
-		return "", fmt.Errorf("failed to delete audio: %w", err)
-	}
-
-	return audio.GCSObjectName, nil
-}
-
 // GetAudiosByNoteID retrieves audio files for a note for deletion purposes
 func (db *DB) GetAudiosByNoteID(ctx context.Context, noteID string) ([]NoteAudio, error) {
 	var audios []NoteAudio
@@ -603,50 +538,6 @@ func (db *DB) GetAudiosByNoteID(ctx context.Context, noteID string) ([]NoteAudio
 		return nil, fmt.Errorf("failed to get audios: %w", err)
 	}
 	return audios, nil
-}
-
-// GetImagesWithoutExtractedText returns all images that don't have extracted text yet
-func (db *DB) GetImagesWithoutExtractedText(ctx context.Context) ([]NoteImage, error) {
-	var images []NoteImage
-	err := db.conn.WithContext(ctx).Where(`"extractedText" = ?`, "").Find(&images).Error
-	if err != nil {
-		return nil, fmt.Errorf("failed to get images without extracted text: %w", err)
-	}
-	return images, nil
-}
-
-// UpdateImageExtractedText updates the extracted text for an image
-func (db *DB) UpdateImageExtractedText(ctx context.Context, imageID string, extractedText string) error {
-	result := db.conn.WithContext(ctx).Model(&NoteImage{}).Where("id = ?", imageID).Update("extractedText", extractedText)
-	if result.Error != nil {
-		return fmt.Errorf("failed to update image extracted text: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return fmt.Errorf("image not found")
-	}
-	return nil
-}
-
-// GetAudiosWithoutTranscription returns all audio files that don't have transcribed text yet
-func (db *DB) GetAudiosWithoutTranscription(ctx context.Context) ([]NoteAudio, error) {
-	var audios []NoteAudio
-	err := db.conn.WithContext(ctx).Where(`"transcribedText" = ?`, "").Find(&audios).Error
-	if err != nil {
-		return nil, fmt.Errorf("failed to get audios without transcription: %w", err)
-	}
-	return audios, nil
-}
-
-// UpdateAudioTranscribedText updates the transcribed text for an audio file
-func (db *DB) UpdateAudioTranscribedText(ctx context.Context, audioID string, transcribedText string) error {
-	result := db.conn.WithContext(ctx).Model(&NoteAudio{}).Where("id = ?", audioID).Update("transcribedText", transcribedText)
-	if result.Error != nil {
-		return fmt.Errorf("failed to update audio transcribed text: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return fmt.Errorf("audio not found")
-	}
-	return nil
 }
 
 // ListTags retrieves all tags for a user with usage counts
@@ -897,25 +788,6 @@ func (db *DB) updateUserStripeCustomer(ctx context.Context, userID string, in St
 	return db.GetUser(ctx, userID)
 }
 
-// IsAccountLocked checks if a user account is locked or disabled
-func (db *DB) IsAccountLocked(ctx context.Context, userID string) (bool, error) {
-	var user User
-	result := db.conn.WithContext(ctx).Select(`disabled, "failedLoginAttempts", "lastFailedLogin"`).Where("id = ?", userID).First(&user)
-	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return false, fmt.Errorf("user not found")
-	}
-	if result.Error != nil {
-		return false, fmt.Errorf("failed to get user: %w", result.Error)
-	}
-
-	// Check if disabled
-	if user.Disabled {
-		return true, nil
-	}
-
-	return LockoutRemaining(user.FailedLoginAttempts, user.LastFailedLogin, time.Now()) > 0, nil
-}
-
 // RecordFailedLogin increments consecutive failed login attempts, which drive LockoutRemaining
 func (db *DB) RecordFailedLogin(ctx context.Context, userID string) error {
 	result := db.conn.WithContext(ctx).Model(&User{}).Where("id = ?", userID).UpdateColumns(map[string]interface{}{
@@ -941,42 +813,6 @@ func (db *DB) RecordSuccessfulLogin(ctx context.Context, userID string) error {
 	result := db.conn.WithContext(ctx).Model(&User{}).Where("id = ?", userID).Updates(updates)
 	if result.Error != nil {
 		return fmt.Errorf("failed to clear failed login attempts: %w", result.Error)
-	}
-
-	return nil
-}
-
-// DisableUser disables a user account with a reason
-func (db *DB) DisableUser(ctx context.Context, userID string, reason string) error {
-	updates := map[string]interface{}{
-		"disabled":       true,
-		"disabledReason": reason,
-	}
-
-	result := db.conn.WithContext(ctx).Model(&User{}).Where("id = ?", userID).Updates(updates)
-	if result.Error != nil {
-		return fmt.Errorf("failed to disable user: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return fmt.Errorf("user not found")
-	}
-
-	return nil
-}
-
-// EnableUser re-enables a user account
-func (db *DB) EnableUser(ctx context.Context, userID string) error {
-	updates := map[string]interface{}{
-		"disabled":       false,
-		"disabledReason": nil,
-	}
-
-	result := db.conn.WithContext(ctx).Model(&User{}).Where("id = ?", userID).Updates(updates)
-	if result.Error != nil {
-		return fmt.Errorf("failed to enable user: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return fmt.Errorf("user not found")
 	}
 
 	return nil
@@ -1028,25 +864,6 @@ func (db *DB) DeleteApiKey(ctx context.Context, userID, keyID string) (bool, err
 		return false, fmt.Errorf("failed to delete API key: %w", result.Error)
 	}
 	return result.RowsAffected > 0, nil
-}
-
-// GetApiKeysByPrefix retrieves API keys by prefix for verification.
-//
-//nolint:revive // matches proto-generated naming
-func (db *DB) GetApiKeysByPrefix(ctx context.Context, keyPrefix string) ([]ApiKey, error) {
-	var keys []ApiKey
-	err := db.conn.WithContext(ctx).Where(`"keyPrefix" = ?`, keyPrefix).Find(&keys).Error
-	if err != nil {
-		return nil, fmt.Errorf("failed to query API keys: %w", err)
-	}
-	return keys, nil
-}
-
-// UpdateApiKeyLastUsed updates the lastUsed timestamp for an API key.
-//
-//nolint:revive // matches proto-generated naming
-func (db *DB) UpdateApiKeyLastUsed(ctx context.Context, keyID string) error {
-	return db.conn.WithContext(ctx).Model(&ApiKey{}).Where("id = ?", keyID).Update("lastUsed", time.Now()).Error
 }
 
 // GetNotesWithFewTags retrieves notes for a user that have fewer than maxTags tags
@@ -1132,11 +949,6 @@ func (db *DB) GetUserSettings(ctx context.Context, userID string) (*User, error)
 	}
 
 	return &user, nil
-}
-
-// UpdateUserSettings updates or creates user settings
-func (db *DB) UpdateUserSettings(ctx context.Context, userID string, notionKey, name, password, notionDatabaseName, profileImageGCSObject *string) (*User, error) {
-	return db.UpdateUserSettingsWithAI(ctx, userID, notionKey, name, password, notionDatabaseName, profileImageGCSObject, nil)
 }
 
 // UpdateUserSettingsWithAI is UpdateUserSettings that also sets aiEnabled in the same update when non-nil.

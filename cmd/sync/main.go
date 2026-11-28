@@ -190,7 +190,6 @@ func performSyncWithResult(ctx context.Context, syncer *sync.Syncer, userID stri
 			"duration", result.Duration.String(),
 			"created", result.Created,
 			"updated", result.Updated,
-			"archived", result.Archived,
 			"errors", result.Errors)
 		return result.Errors == 0
 
@@ -212,7 +211,6 @@ func performSyncWithResult(ctx context.Context, syncer *sync.Syncer, userID stri
 			"to_notion_duration", toResult.Duration.String(),
 			"to_notion_created", toResult.Created,
 			"to_notion_updated", toResult.Updated,
-			"to_notion_archived", toResult.Archived,
 			"to_notion_errors", toResult.Errors)
 		return fromResult.Errors == 0 && toResult.Errors == 0
 
