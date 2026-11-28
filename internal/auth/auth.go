@@ -69,6 +69,7 @@ const (
 )
 
 type cachedAPIKey struct {
+	keyID   string
 	userID  string
 	expires time.Time
 }
@@ -91,8 +92,9 @@ func NewFromDB(database *db.DB) (*Authenticator, error) {
 }
 
 // VerifyAPIKey verifies an API key and returns the associated user ID.
-// API keys have the format: etu_<64 hex characters>. Successful verifications
-// are cached briefly so bcrypt does not run on every RPC.
+// API keys have the format: etu_<64 hex characters>. Successful bcrypt
+// comparisons are cached briefly so bcrypt does not run on every RPC, but the
+// key row is still checked each time so revocation takes effect immediately.
 func (a *Authenticator) VerifyAPIKey(ctx context.Context, apiKey string) (string, error) {
 	if !apiKeyPattern.MatchString(apiKey) {
 		return "", ErrInvalidAPIKey
@@ -100,8 +102,16 @@ func (a *Authenticator) VerifyAPIKey(ctx context.Context, apiKey string) (string
 
 	digest := sha256.Sum256([]byte(apiKey))
 	now := time.Now()
-	if userID, ok := a.cached(digest, now); ok {
-		return userID, nil
+	if entry, ok := a.cached(digest, now); ok {
+		var exists bool
+		if err := a.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM "ApiKey" WHERE id = $1 AND "userId" = $2)`, entry.keyID, entry.userID).Scan(&exists); err != nil {
+			return "", fmt.Errorf("failed to check API key: %w", err)
+		}
+		if exists {
+			return entry.userID, nil
+		}
+		a.forget(digest)
+		return "", ErrInvalidAPIKey
 	}
 
 	rows, err := a.db.QueryContext(ctx, `
@@ -126,7 +136,7 @@ func (a *Authenticator) VerifyAPIKey(ctx context.Context, apiKey string) (string
 			`, k.id); err != nil {
 				l.Warnw("failed to update API key lastUsed", zap.Error(err), "key_id", k.id)
 			}
-			a.store(digest, k.userID, now)
+			a.store(digest, k.id, k.userID, now)
 			return k.userID, nil
 		}
 	}
@@ -134,17 +144,23 @@ func (a *Authenticator) VerifyAPIKey(ctx context.Context, apiKey string) (string
 	return "", ErrInvalidAPIKey
 }
 
-func (a *Authenticator) cached(digest [sha256.Size]byte, now time.Time) (string, bool) {
+func (a *Authenticator) cached(digest [sha256.Size]byte, now time.Time) (cachedAPIKey, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	entry, ok := a.cache[digest]
 	if !ok || !now.Before(entry.expires) {
-		return "", false
+		return cachedAPIKey{}, false
 	}
-	return entry.userID, true
+	return entry, true
 }
 
-func (a *Authenticator) store(digest [sha256.Size]byte, userID string, now time.Time) {
+func (a *Authenticator) forget(digest [sha256.Size]byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.cache, digest)
+}
+
+func (a *Authenticator) store(digest [sha256.Size]byte, keyID, userID string, now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.cache == nil {
@@ -160,7 +176,7 @@ func (a *Authenticator) store(digest [sha256.Size]byte, userID string, now time.
 	if len(a.cache) >= apiKeyCacheSize {
 		clear(a.cache)
 	}
-	a.cache[digest] = cachedAPIKey{userID: userID, expires: now.Add(apiKeyCacheTTL)}
+	a.cache[digest] = cachedAPIKey{keyID: keyID, userID: userID, expires: now.Add(apiKeyCacheTTL)}
 }
 
 type apiKeyRow struct{ id, hash, userID string }
