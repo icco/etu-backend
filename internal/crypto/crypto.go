@@ -46,14 +46,14 @@ func DecryptOrPlaintext(ctx context.Context, stored string) string {
 		return ""
 	}
 
-	if _, err := GetEncryptionKey(); err != nil {
+	if _, err := GetEncryptionKeyContext(ctx); err != nil {
 		keyErrLogOnce.Do(func() {
 			logging.FromContext(ctx).Errorw("encryption key unavailable, reading secrets as plaintext", zap.Error(err))
 		})
 		return stored
 	}
 
-	decrypted, err := Decrypt(stored)
+	decrypted, err := DecryptContext(ctx, stored)
 	if err != nil {
 		logging.FromContext(ctx).Debugw("secret is not ciphertext, using as plaintext", zap.Error(err))
 		return stored
@@ -76,7 +76,12 @@ func LoadEncryptionKey(ctx context.Context) error {
 // The key should be a base64-encoded 32-byte key for AES-256. Only a
 // successful fetch is cached; failures are retried after keyRetryBackoff.
 func GetEncryptionKey() ([]byte, error) {
-	return loadKey(context.Background(), false)
+	return GetEncryptionKeyContext(context.Background())
+}
+
+// GetEncryptionKeyContext is GetEncryptionKey bounded by ctx.
+func GetEncryptionKeyContext(ctx context.Context) ([]byte, error) {
+	return loadKey(ctx, false)
 }
 
 func loadKey(ctx context.Context, force bool) ([]byte, error) {
@@ -148,11 +153,16 @@ func getKeyFromGCP(ctx context.Context, secretName string) ([]byte, error) {
 // Encrypt encrypts plaintext using AES-256-GCM.
 // Returns base64-encoded ciphertext with nonce prepended.
 func Encrypt(plaintext string) (string, error) {
+	return EncryptContext(context.Background(), plaintext)
+}
+
+// EncryptContext is Encrypt with the key fetch bounded by ctx.
+func EncryptContext(ctx context.Context, plaintext string) (string, error) {
 	if plaintext == "" {
 		return "", nil
 	}
 
-	key, err := GetEncryptionKey()
+	key, err := GetEncryptionKeyContext(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -185,11 +195,16 @@ func Encrypt(plaintext string) (string, error) {
 // Decrypt decrypts base64-encoded ciphertext using AES-256-GCM.
 // The nonce is expected to be prepended to the ciphertext.
 func Decrypt(ciphertext string) (string, error) {
+	return DecryptContext(context.Background(), ciphertext)
+}
+
+// DecryptContext is Decrypt with the key fetch bounded by ctx.
+func DecryptContext(ctx context.Context, ciphertext string) (string, error) {
 	if ciphertext == "" {
 		return "", nil
 	}
 
-	key, err := GetEncryptionKey()
+	key, err := GetEncryptionKeyContext(ctx)
 	if err != nil {
 		return "", err
 	}

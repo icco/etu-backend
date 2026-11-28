@@ -61,7 +61,7 @@ func (db *DB) encryptNotionKey(ctx context.Context, key string) (string, error) 
 		return "", nil
 	}
 
-	encrypted, err := crypto.Encrypt(key)
+	encrypted, err := crypto.EncryptContext(ctx, key)
 	if errors.Is(err, crypto.ErrNotConfigured) {
 		logging.FromContext(ctx).Warnw("encryption not configured, storing Notion key in plaintext", zap.Error(err))
 		return key, nil
@@ -246,16 +246,6 @@ func (db *DB) loadNoteData(ctx context.Context, notes []Note) error {
 	return nil
 }
 
-// getNoteImages retrieves images for a note
-func (db *DB) getNoteImages(ctx context.Context, noteID string) ([]NoteImage, error) {
-	var images []NoteImage
-	err := db.conn.WithContext(ctx).
-		Where(`"noteId" = ?`, noteID).
-		Order(`"createdAt" ASC`).
-		Find(&images).Error
-	return images, err
-}
-
 // noteTagResult is used for batch fetching tags with their note associations
 type noteTagResult struct {
 	NoteID string
@@ -426,6 +416,9 @@ func (db *DB) UpdateNote(ctx context.Context, userID, noteID string, content *st
 
 		now := time.Now()
 		if content != nil {
+			if *content != note.Content {
+				note.AITaggedAt = nil
+			}
 			note.Content = *content
 		}
 		note.UpdatedAt = now
