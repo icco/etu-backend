@@ -187,3 +187,41 @@ func TestNotesPostgresStatsWords(t *testing.T) {
 		t.Errorf("words = %d, want %d", words, want)
 	}
 }
+
+func TestNotesPostgresEditClearsAITaggedAt(t *testing.T) {
+	d, conn := playPostgres(t)
+	ctx := t.Context()
+	user := notesPostgresUser(ctx, t, d)
+
+	note, err := d.CreateNote(ctx, user, "first draft", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taggedAt := func() bool {
+		t.Helper()
+		var tagged bool
+		if err := conn.QueryRowContext(ctx, `SELECT "aiTaggedAt" IS NOT NULL FROM "Note" WHERE id = $1`, note.ID).Scan(&tagged); err != nil {
+			t.Fatal(err)
+		}
+		return tagged
+	}
+
+	if err := d.MarkNoteAITagged(ctx, note.ID); err != nil {
+		t.Fatal(err)
+	}
+	same := "first draft"
+	if _, err := d.UpdateNote(ctx, user, note.ID, &same, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if !taggedAt() {
+		t.Error("unchanged content cleared aiTaggedAt")
+	}
+
+	edited := "second draft"
+	if _, err := d.UpdateNote(ctx, user, note.ID, &edited, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if taggedAt() {
+		t.Error("edited content kept aiTaggedAt, so taggen would skip the note")
+	}
+}
