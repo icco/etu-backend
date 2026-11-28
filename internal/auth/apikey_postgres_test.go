@@ -27,7 +27,9 @@ func TestAPIKeyPostgresLastUsedThrottle(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	ctx := context.Background()
+	conn.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
 	userID := models.GenerateCUID()
 	keyID := models.GenerateCUID()
 	secret := make([]byte, 32)

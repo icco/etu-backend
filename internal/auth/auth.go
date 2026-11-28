@@ -112,33 +112,23 @@ func (a *Authenticator) VerifyAPIKey(ctx context.Context, apiKey string) (string
 	if err != nil {
 		return "", fmt.Errorf("failed to query API keys: %w", err)
 	}
+	candidates, err := scanAPIKeys(rows)
+	if err != nil {
+		return "", err
+	}
+
 	l := logging.FromContext(ctx)
-	defer func() {
-		if err := rows.Close(); err != nil {
-			l.Errorw("error closing rows", zap.Error(err))
-		}
-	}()
-
-	for rows.Next() {
-		var id, keyHash, userID string
-		if err := rows.Scan(&id, &keyHash, &userID); err != nil {
-			return "", fmt.Errorf("failed to scan API key: %w", err)
-		}
-
-		if err := bcrypt.CompareHashAndPassword([]byte(keyHash), []byte(apiKey)); err == nil {
+	for _, k := range candidates {
+		if err := bcrypt.CompareHashAndPassword([]byte(k.hash), []byte(apiKey)); err == nil {
 			if _, err := a.db.ExecContext(ctx, `
 				UPDATE "ApiKey" SET "lastUsed" = now()
 				WHERE id = $1 AND ("lastUsed" IS NULL OR "lastUsed" < now() - interval '1 minute')
-			`, id); err != nil {
-				l.Warnw("failed to update API key lastUsed", zap.Error(err), "key_id", id)
+			`, k.id); err != nil {
+				l.Warnw("failed to update API key lastUsed", zap.Error(err), "key_id", k.id)
 			}
-			a.store(digest, userID, now)
-			return userID, nil
+			a.store(digest, k.userID, now)
+			return k.userID, nil
 		}
-	}
-
-	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("error iterating API keys: %w", err)
 	}
 
 	return "", ErrInvalidAPIKey
@@ -171,4 +161,27 @@ func (a *Authenticator) store(digest [sha256.Size]byte, userID string, now time.
 		clear(a.cache)
 	}
 	a.cache[digest] = cachedAPIKey{userID: userID, expires: now.Add(apiKeyCacheTTL)}
+}
+
+type apiKeyRow struct{ id, hash, userID string }
+
+// scanAPIKeys drains and closes rows so no pooled connection is held during bcrypt or the lastUsed update.
+func scanAPIKeys(rows *sql.Rows) (_ []apiKeyRow, err error) {
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("failed to close API key rows: %w", closeErr)
+		}
+	}()
+	var keys []apiKeyRow
+	for rows.Next() {
+		var k apiKeyRow
+		if err := rows.Scan(&k.id, &k.hash, &k.userID); err != nil {
+			return nil, fmt.Errorf("failed to scan API key: %w", err)
+		}
+		keys = append(keys, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating API keys: %w", err)
+	}
+	return keys, nil
 }

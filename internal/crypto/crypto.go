@@ -48,7 +48,7 @@ func DecryptOrPlaintext(ctx context.Context, stored string) string {
 
 	if _, err := GetEncryptionKey(); err != nil {
 		keyErrLogOnce.Do(func() {
-			logging.FromContext(ctx).Errorw("encryption key unavailable, storing and reading secrets as plaintext", zap.Error(err))
+			logging.FromContext(ctx).Errorw("encryption key unavailable, reading secrets as plaintext", zap.Error(err))
 		})
 		return stored
 	}
