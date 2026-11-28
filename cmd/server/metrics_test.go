@@ -82,7 +82,7 @@ func TestGRPCMetrics(t *testing.T) {
 	if _, err := client.Authenticate(ctx, &pb.AuthenticateRequest{Email: "panic"}); status.Code(err) != codes.Internal {
 		t.Fatalf("panic code: %v", err)
 	}
-	if _, err := client.GetUser(ctx, &pb.GetUserRequest{}); status.Code(err) != codes.Unauthenticated {
+	if _, err := client.GetUser(metadata.AppendToOutgoingContext(ctx, "authorization", "bogus"), &pb.GetUserRequest{}); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("auth denial: %v", err)
 	}
 	account := pb.NewAccountServiceClient(conn)
@@ -94,7 +94,7 @@ func TestGRPCMetrics(t *testing.T) {
 	}{
 		{"success", metadata.AppendToOutgoingContext(ctx, "authorization", "test-service-token"), "alice", codes.OK},
 		{"panic", metadata.AppendToOutgoingContext(ctx, "authorization", "test-service-token"), "panic", codes.Internal},
-		{"denied", ctx, "alice", codes.Unauthenticated},
+		{"denied", metadata.AppendToOutgoingContext(ctx, "authorization", "bogus"), "alice", codes.Unauthenticated},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			stream, err := account.ExportData(tt.ctx, &pb.ExportDataRequest{UserId: tt.user})

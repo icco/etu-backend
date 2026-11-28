@@ -125,6 +125,9 @@ func (s *NotesService) CreateNote(ctx context.Context, req *pb.CreateNoteRequest
 	if req.Content == "" && len(req.Images) == 0 && len(req.Audios) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "at least one of content, images, or audio files is required")
 	}
+	if err := checkContentSize(req.Content); err != nil {
+		return nil, err
+	}
 	if err := s.validateAttachments(req.Images, req.Audios); err != nil {
 		return nil, err
 	}
@@ -279,6 +282,9 @@ func (s *NotesService) UpdateNote(ctx context.Context, req *pb.UpdateNoteRequest
 	}
 	if req.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "id is required")
+	}
+	if err := checkContentSize(req.GetContent()); err != nil {
+		return nil, err
 	}
 	if err := s.validateAttachments(req.AddImages, req.AddAudios); err != nil {
 		return nil, err
