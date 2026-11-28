@@ -2,11 +2,14 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
-	"math/rand"
+	"os"
 	"testing"
-	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/google/go-cmp/cmp"
+	"go.icco.me/etu-backend/internal/auth"
 	"go.icco.me/etu-backend/internal/db"
 	"go.icco.me/etu-backend/internal/models"
 	pb "go.icco.me/etu-backend/proto"
@@ -14,627 +17,189 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// mockNotesService wraps NotesService for testing
-type mockNotesService struct {
-	pb.UnimplementedNotesServiceServer
-	notes map[string]*db.Note
-}
-
-func newMockNotesService() *mockNotesService {
-	return &mockNotesService{
-		notes: make(map[string]*db.Note),
+func notesPostgres(t *testing.T) (*NotesService, *attachmentStorage, context.Context, string) {
+	t.Helper()
+	url := os.Getenv("STRIPE_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("STRIPE_TEST_DATABASE_URL is not set")
 	}
-}
-
-// mockNoteToProto converts a db.Note to a protobuf Note for testing
-func mockNoteToProto(n *db.Note) *pb.Note {
-	tagNames := make([]string, len(n.Tags))
-	for i, t := range n.Tags {
-		tagNames[i] = t.Name
+	conn, err := sql.Open("pgx", url)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	pbImages := make([]*pb.NoteImage, len(n.Images))
-	for i, img := range n.Images {
-		pbImages[i] = &pb.NoteImage{
-			Id:            img.ID,
-			Url:           img.URL,
-			ExtractedText: img.ExtractedText,
-			MimeType:      img.MimeType,
-		}
-	}
-
-	return &pb.Note{
-		Id:      n.ID,
-		Content: n.Content,
-		Tags:    tagNames,
-		Images:  pbImages,
-	}
-}
-
-func (s *mockNotesService) CreateNote(_ context.Context, req *pb.CreateNoteRequest) (*pb.CreateNoteResponse, error) {
-	if req.UserId == "" {
-		return nil, status.Error(codes.InvalidArgument, "user_id is required")
-	}
-	if req.Content == "" && len(req.Images) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "content or images is required")
-	}
-	// Mock: if images provided but no content, simulate storage not configured
-	if req.Content == "" && len(req.Images) > 0 {
-		return nil, status.Error(codes.FailedPrecondition, "image storage is not configured")
-	}
-
-	now := time.Now()
-
-	// Convert []string to []Tag
-	tags := make([]models.Tag, len(req.Tags))
-	for i, name := range req.Tags {
-		tags[i] = models.Tag{Name: name}
-	}
-
-	note := &db.Note{
-		ID:        models.GenerateCUID(),
-		Content:   req.Content,
-		CreatedAt: now,
-		UpdatedAt: now,
-		UserID:    req.UserId,
-		Tags:      tags,
-	}
-	s.notes[note.ID] = note
-
-	return &pb.CreateNoteResponse{
-		Note: mockNoteToProto(note),
-	}, nil
-}
-
-func (s *mockNotesService) GetNote(_ context.Context, req *pb.GetNoteRequest) (*pb.GetNoteResponse, error) {
-	if req.UserId == "" {
-		return nil, status.Error(codes.InvalidArgument, "user_id is required")
-	}
-	if req.Id == "" {
-		return nil, status.Error(codes.InvalidArgument, "id is required")
-	}
-
-	note, ok := s.notes[req.Id]
-	if !ok || note.UserID != req.UserId {
-		return nil, status.Error(codes.NotFound, "note not found")
-	}
-
-	return &pb.GetNoteResponse{
-		Note: mockNoteToProto(note),
-	}, nil
-}
-
-func (s *mockNotesService) ListNotes(_ context.Context, req *pb.ListNotesRequest) (*pb.ListNotesResponse, error) {
-	if req.UserId == "" {
-		return nil, status.Error(codes.InvalidArgument, "user_id is required")
-	}
-
-	var notes []*pb.Note
-	for _, n := range s.notes {
-		if n.UserID == req.UserId {
-			notes = append(notes, mockNoteToProto(n))
-		}
-	}
-
-	return &pb.ListNotesResponse{
-		Notes:  notes,
-		Total:  clampInt32(len(notes)),
-		Limit:  DefaultNotesLimit,
-		Offset: 0,
-	}, nil
-}
-
-func (s *mockNotesService) DeleteNote(_ context.Context, req *pb.DeleteNoteRequest) (*pb.DeleteNoteResponse, error) {
-	if req.UserId == "" {
-		return nil, status.Error(codes.InvalidArgument, "user_id is required")
-	}
-	if req.Id == "" {
-		return nil, status.Error(codes.InvalidArgument, "id is required")
-	}
-
-	note, ok := s.notes[req.Id]
-	if !ok || note.UserID != req.UserId {
-		return &pb.DeleteNoteResponse{Success: false}, nil
-	}
-
-	delete(s.notes, req.Id)
-	return &pb.DeleteNoteResponse{Success: true}, nil
-}
-
-func (s *mockNotesService) GetRandomNotes(_ context.Context, req *pb.GetRandomNotesRequest) (*pb.GetRandomNotesResponse, error) {
-	if req.UserId == "" {
-		return nil, status.Error(codes.InvalidArgument, "user_id is required")
-	}
-
-	// Collect all notes for the user
-	var userNotes []*db.Note
-	for _, n := range s.notes {
-		if n.UserID == req.UserId {
-			userNotes = append(userNotes, n)
-		}
-	}
-
-	// Return up to count notes (or all if less than count), in random order
-	count := int(req.Count)
-	if count <= 0 {
-		count = 5
-	}
-	if count > len(userNotes) {
-		count = len(userNotes)
-	}
-
-	// Shuffle so we don't always return map/insertion order
-	shuffled := make([]*db.Note, len(userNotes))
-	copy(shuffled, userNotes)
-	rand.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] }) //nolint:gosec // weak random is acceptable in test mock
-
-	notes := make([]*pb.Note, count)
-	for i := range count {
-		notes[i] = mockNoteToProto(shuffled[i])
-	}
-
-	return &pb.GetRandomNotesResponse{
-		Notes: notes,
-	}, nil
-}
-
-func TestCreateNote(t *testing.T) {
-	svc := newMockNotesService()
-	ctx := context.Background()
-
-	tests := []struct {
-		name    string
-		req     *pb.CreateNoteRequest
-		wantErr codes.Code
-	}{
-		{
-			name: "valid note",
-			req: &pb.CreateNoteRequest{
-				UserId:  testUserID1,
-				Content: "Test note content",
-				Tags:    []string{"tag1", "tag2"},
-			},
-			wantErr: codes.OK,
-		},
-		{
-			name: caseMissingUserID,
-			req: &pb.CreateNoteRequest{
-				Content: "Test note content",
-			},
-			wantErr: codes.InvalidArgument,
-		},
-		{
-			name: "missing content and images",
-			req: &pb.CreateNoteRequest{
-				UserId: testUserID1,
-			},
-			wantErr: codes.InvalidArgument,
-		},
-		{
-			name: "image only without storage configured",
-			req: &pb.CreateNoteRequest{
-				UserId: testUserID1,
-				Images: []*pb.ImageUpload{{Data: []byte("test"), MimeType: "image/png"}},
-			},
-			wantErr: codes.FailedPrecondition,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resp, err := svc.CreateNote(ctx, tt.req)
-
-			if tt.wantErr == codes.OK {
-				if err != nil {
-					t.Errorf("expected no error, got %v", err)
-				}
-				if resp == nil || resp.Note == nil {
-					t.Error("expected note in response")
-				}
-				if resp.Note.Content != tt.req.Content {
-					t.Errorf("expected content %q, got %q", tt.req.Content, resp.Note.Content)
-				}
-			} else {
-				if err == nil {
-					t.Error("expected error, got nil")
-				}
-				st, ok := status.FromError(err)
-				if !ok {
-					t.Errorf("expected gRPC status error, got %v", err)
-				}
-				if st.Code() != tt.wantErr {
-					t.Errorf("expected error code %v, got %v", tt.wantErr, st.Code())
-				}
-			}
-		})
-	}
-}
-
-func TestGetNote(t *testing.T) {
-	svc := newMockNotesService()
-	ctx := context.Background()
-
-	// Create a note first
-	createResp, _ := svc.CreateNote(ctx, &pb.CreateNoteRequest{
-		UserId:  testUserID1,
-		Content: "Test content",
-	})
-
-	tests := []struct {
-		name    string
-		req     *pb.GetNoteRequest
-		wantErr codes.Code
-	}{
-		{
-			name: "valid get",
-			req: &pb.GetNoteRequest{
-				UserId: testUserID1,
-				Id:     createResp.Note.Id,
-			},
-			wantErr: codes.OK,
-		},
-		{
-			name: caseMissingUserID,
-			req: &pb.GetNoteRequest{
-				Id: createResp.Note.Id,
-			},
-			wantErr: codes.InvalidArgument,
-		},
-		{
-			name: "missing id",
-			req: &pb.GetNoteRequest{
-				UserId: testUserID1,
-			},
-			wantErr: codes.InvalidArgument,
-		},
-		{
-			name: "wrong user",
-			req: &pb.GetNoteRequest{
-				UserId: testUserID2,
-				Id:     createResp.Note.Id,
-			},
-			wantErr: codes.NotFound,
-		},
-		{
-			name: "non-existent note",
-			req: &pb.GetNoteRequest{
-				UserId: testUserID1,
-				Id:     "non-existent",
-			},
-			wantErr: codes.NotFound,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resp, err := svc.GetNote(ctx, tt.req)
-
-			if tt.wantErr == codes.OK {
-				if err != nil {
-					t.Errorf("expected no error, got %v", err)
-				}
-				if resp == nil || resp.Note == nil {
-					t.Error("expected note in response")
-				}
-			} else {
-				if err == nil {
-					t.Error("expected error, got nil")
-				}
-				st, ok := status.FromError(err)
-				if !ok {
-					t.Errorf("expected gRPC status error, got %v", err)
-				}
-				if st.Code() != tt.wantErr {
-					t.Errorf("expected error code %v, got %v", tt.wantErr, st.Code())
-				}
-			}
-		})
-	}
-}
-
-func TestListNotes(t *testing.T) {
-	svc := newMockNotesService()
-	ctx := context.Background()
-
-	// Create some notes
-	_, _ = svc.CreateNote(ctx, &pb.CreateNoteRequest{
-		UserId:  testUserID1,
-		Content: "Note 1",
-	})
-	_, _ = svc.CreateNote(ctx, &pb.CreateNoteRequest{
-		UserId:  testUserID1,
-		Content: "Note 2",
-	})
-
-	tests := []struct {
-		name    string
-		req     *pb.ListNotesRequest
-		wantErr codes.Code
-	}{
-		{
-			name: "valid list",
-			req: &pb.ListNotesRequest{
-				UserId: testUserID1,
-			},
-			wantErr: codes.OK,
-		},
-		{
-			name: caseMissingUserID,
-			req: &pb.ListNotesRequest{
-				Limit: 10,
-			},
-			wantErr: codes.InvalidArgument,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resp, err := svc.ListNotes(ctx, tt.req)
-
-			if tt.wantErr == codes.OK {
-				if err != nil {
-					t.Errorf("expected no error, got %v", err)
-				}
-				if resp == nil {
-					t.Error("expected response")
-				}
-			} else {
-				if err == nil {
-					t.Error("expected error, got nil")
-				}
-				st, ok := status.FromError(err)
-				if !ok {
-					t.Errorf("expected gRPC status error, got %v", err)
-				}
-				if st.Code() != tt.wantErr {
-					t.Errorf("expected error code %v, got %v", tt.wantErr, st.Code())
-				}
-			}
-		})
-	}
-}
-
-func TestDeleteNote(t *testing.T) {
-	svc := newMockNotesService()
-	ctx := context.Background()
-
-	// Create a note first
-	createResp, _ := svc.CreateNote(ctx, &pb.CreateNoteRequest{
-		UserId:  testUserID1,
-		Content: "Test content",
-	})
-
-	tests := []struct {
-		name        string
-		req         *pb.DeleteNoteRequest
-		wantErr     codes.Code
-		wantSuccess bool
-	}{
-		{
-			name: "valid delete",
-			req: &pb.DeleteNoteRequest{
-				UserId: testUserID1,
-				Id:     createResp.Note.Id,
-			},
-			wantErr:     codes.OK,
-			wantSuccess: true,
-		},
-		{
-			name: caseMissingUserID,
-			req: &pb.DeleteNoteRequest{
-				Id: createResp.Note.Id,
-			},
-			wantErr: codes.InvalidArgument,
-		},
-		{
-			name: "missing id",
-			req: &pb.DeleteNoteRequest{
-				UserId: testUserID1,
-			},
-			wantErr: codes.InvalidArgument,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resp, err := svc.DeleteNote(ctx, tt.req)
-
-			if tt.wantErr == codes.OK {
-				if err != nil {
-					t.Errorf("expected no error, got %v", err)
-				}
-				if resp.Success != tt.wantSuccess {
-					t.Errorf("expected success=%v, got %v", tt.wantSuccess, resp.Success)
-				}
-			} else {
-				if err == nil {
-					t.Error("expected error, got nil")
-				}
-				st, ok := status.FromError(err)
-				if !ok {
-					t.Errorf("expected gRPC status error, got %v", err)
-				}
-				if st.Code() != tt.wantErr {
-					t.Errorf("expected error code %v, got %v", tt.wantErr, st.Code())
-				}
-			}
-		})
-	}
-}
-
-func TestGetRandomNotes(t *testing.T) {
-	svc := newMockNotesService()
-	ctx := context.Background()
-
-	// Create several notes for testing
-	for i := 1; i <= 10; i++ {
-		_, _ = svc.CreateNote(ctx, &pb.CreateNoteRequest{
-			UserId:  testUserID1,
-			Content: fmt.Sprintf("Test note %d", i),
-		})
-	}
-
-	// Create a smaller set of notes for another user
-	for i := 1; i <= 2; i++ {
-		_, _ = svc.CreateNote(ctx, &pb.CreateNoteRequest{
-			UserId:  testUserID2,
-			Content: fmt.Sprintf("Test note for user-456: %d", i),
-		})
-	}
-
-	tests := []struct {
-		name         string
-		req          *pb.GetRandomNotesRequest
-		wantErr      codes.Code
-		wantNotesMin int
-		wantNotesMax int
-	}{
-		{
-			name: "valid get random notes with default count",
-			req: &pb.GetRandomNotesRequest{
-				UserId: testUserID1,
-			},
-			wantErr:      codes.OK,
-			wantNotesMin: 5,
-			wantNotesMax: 5,
-		},
-		{
-			name: "valid get random notes with custom count",
-			req: &pb.GetRandomNotesRequest{
-				UserId: testUserID1,
-				Count:  3,
-			},
-			wantErr:      codes.OK,
-			wantNotesMin: 3,
-			wantNotesMax: 3,
-		},
-		{
-			name: "valid get random notes with count larger than available",
-			req: &pb.GetRandomNotesRequest{
-				UserId: testUserID1,
-				Count:  20,
-			},
-			wantErr:      codes.OK,
-			wantNotesMin: 10,
-			wantNotesMax: 10,
-		},
-		{
-			name: "request more notes than available (small dataset)",
-			req: &pb.GetRandomNotesRequest{
-				UserId: testUserID2,
-				Count:  5,
-			},
-			wantErr:      codes.OK,
-			wantNotesMin: 2,
-			wantNotesMax: 2,
-		},
-		{
-			name: caseMissingUserID,
-			req: &pb.GetRandomNotesRequest{
-				Count: 5,
-			},
-			wantErr: codes.InvalidArgument,
-		},
-		{
-			name: "user with no notes",
-			req: &pb.GetRandomNotesRequest{
-				UserId: "user-no-notes",
-				Count:  5,
-			},
-			wantErr:      codes.OK,
-			wantNotesMin: 0,
-			wantNotesMax: 0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resp, err := svc.GetRandomNotes(ctx, tt.req)
-
-			if tt.wantErr == codes.OK {
-				if err != nil {
-					t.Errorf("expected no error, got %v", err)
-				}
-				if resp == nil {
-					t.Error("expected response")
-				} else {
-					notesCount := len(resp.Notes)
-					if notesCount < tt.wantNotesMin || notesCount > tt.wantNotesMax {
-						t.Errorf("expected %d-%d notes, got %d", tt.wantNotesMin, tt.wantNotesMax, notesCount)
-					}
-				}
-			} else {
-				if err == nil {
-					t.Error("expected error, got nil")
-				}
-				st, ok := status.FromError(err)
-				if !ok {
-					t.Errorf("expected gRPC status error, got %v", err)
-				}
-				if st.Code() != tt.wantErr {
-					t.Errorf("expected error code %v, got %v", tt.wantErr, st.Code())
-				}
-			}
-		})
-	}
-
-	t.Run("returns notes in random order across calls", func(t *testing.T) {
-		// Use a fresh service with enough notes that same order repeatedly is very unlikely
-		svc := newMockNotesService()
-		for i := 1; i <= 10; i++ {
-			_, _ = svc.CreateNote(ctx, &pb.CreateNoteRequest{
-				UserId:  testUserID1,
-				Content: fmt.Sprintf("Note %d", i),
-			})
-		}
-
-		// Collect orderings from multiple calls (by note IDs)
-		orderings := make([][]string, 0, 20)
-		for range 20 {
-			resp, err := svc.GetRandomNotes(ctx, &pb.GetRandomNotesRequest{
-				UserId: testUserID1,
-				Count:  5,
-			})
-			if err != nil {
-				t.Fatalf("GetRandomNotes: %v", err)
-			}
-			if len(resp.Notes) != 5 {
-				t.Fatalf("expected 5 notes, got %d", len(resp.Notes))
-			}
-			ids := make([]string, len(resp.Notes))
-			for j, n := range resp.Notes {
-				ids[j] = n.Id
-			}
-			orderings = append(orderings, ids)
-		}
-
-		// At least two responses must differ in order (proves we're not always returning same order)
-		var seenDifferent bool
-		for i := range orderings {
-			for j := i + 1; j < len(orderings); j++ {
-				if !sliceEqual(orderings[i], orderings[j]) {
-					seenDifferent = true
-					break
-				}
-			}
-			if seenDifferent {
-				break
-			}
-		}
-		if !seenDifferent {
-			t.Error("GetRandomNotes returned the same order 20 times in a row; expected random order to vary across calls")
+	t.Cleanup(func() {
+		if err := conn.Close(); err != nil {
+			t.Error(err)
 		}
 	})
+	database, err := db.NewFromConn(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := database.CreateUser(t.Context(), fmt.Sprintf("alice-%s@example.com", models.GenerateCUID()), "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewNotesService(database, nil, nil, "")
+	store := &attachmentStorage{}
+	svc.storage = store
+	return svc, store, auth.SetAuthContext(t.Context(), user.ID, "apikey"), user.ID
 }
 
-func sliceEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
+type noteShape struct {
+	Content string
+	Tags    []string
+	Images  int
+	Audios  int
+}
+
+func shape(n *pb.Note) noteShape {
+	return noteShape{Content: n.GetContent(), Tags: n.GetTags(), Images: len(n.GetImages()), Audios: len(n.GetAudios())}
+}
+
+func TestNotesPostgresLifecycle(t *testing.T) {
+	svc, store, ctx, user := notesPostgres(t)
+
+	created, err := svc.CreateNote(ctx, &pb.CreateNoteRequest{UserId: user, Content: "hello", Tags: []string{"go", "Go", "notes"}, Images: images(1), Audios: audios(1)})
+	if err != nil {
+		t.Fatalf("CreateNote: %v", err)
 	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
+	want := noteShape{Content: "hello", Tags: []string{"go", "notes"}, Images: 1, Audios: 1}
+	if diff := cmp.Diff(want, shape(created.Note)); diff != "" {
+		t.Errorf("CreateNote (-want +got):\n%s", diff)
+	}
+	id := created.Note.Id
+
+	got, err := svc.GetNote(ctx, &pb.GetNoteRequest{UserId: user, Id: id})
+	if err != nil {
+		t.Fatalf("GetNote: %v", err)
+	}
+	if diff := cmp.Diff(want, shape(got.Note)); diff != "" {
+		t.Errorf("GetNote (-want +got):\n%s", diff)
+	}
+
+	list, err := svc.ListNotes(ctx, &pb.ListNotesRequest{UserId: user})
+	if err != nil || len(list.Notes) != 1 {
+		t.Fatalf("ListNotes = %v, %v", list, err)
+	}
+	if diff := cmp.Diff(want, shape(list.Notes[0])); diff != "" {
+		t.Errorf("ListNotes (-want +got):\n%s", diff)
+	}
+
+	random, err := svc.GetRandomNotes(ctx, &pb.GetRandomNotesRequest{UserId: user})
+	if err != nil || len(random.Notes) != 1 {
+		t.Fatalf("GetRandomNotes = %v, %v", random, err)
+	}
+	if diff := cmp.Diff(want, shape(random.Notes[0])); diff != "" {
+		t.Errorf("GetRandomNotes (-want +got):\n%s", diff)
+	}
+
+	content := "edited"
+	updated, err := svc.UpdateNote(ctx, &pb.UpdateNoteRequest{UserId: user, Id: id, Content: &content, Tags: []string{"Bob", "bob"}, UpdateTags: true})
+	if err != nil {
+		t.Fatalf("UpdateNote: %v", err)
+	}
+	want = noteShape{Content: "edited", Tags: []string{"bob"}, Images: 1, Audios: 1}
+	if diff := cmp.Diff(want, shape(updated.Note)); diff != "" {
+		t.Errorf("UpdateNote (-want +got):\n%s", diff)
+	}
+
+	deleted, err := svc.DeleteNote(ctx, &pb.DeleteNoteRequest{UserId: user, Id: id})
+	if err != nil || !deleted.Success {
+		t.Fatalf("DeleteNote = %v, %v", deleted, err)
+	}
+	if diff := cmp.Diff(store.uploads, store.deleted); diff != "" {
+		t.Errorf("deleted objects (-uploaded +deleted):\n%s", diff)
+	}
+	if _, err := svc.GetNote(ctx, &pb.GetNoteRequest{UserId: user, Id: id}); status.Code(err) != codes.NotFound {
+		t.Errorf("GetNote after delete = %v, want NotFound", err)
+	}
+	tags, err := svc.db.ListTags(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tag := range tags {
+		if tag.Count != 0 {
+			t.Errorf("tag %q count = %d after delete", tag.Name, tag.Count)
 		}
 	}
-	return true
+}
+
+func TestNotesPostgresRandomNotesCapped(t *testing.T) {
+	svc, _, ctx, user := notesPostgres(t)
+	for i := range MaxNotesLimit + 1 {
+		if _, err := svc.db.CreateNote(ctx, user, fmt.Sprintf("note %d", i), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, err := svc.GetRandomNotes(ctx, &pb.GetRandomNotesRequest{UserId: user, Count: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Notes) != MaxNotesLimit {
+		t.Errorf("notes = %d, want %d", len(resp.Notes), MaxNotesLimit)
+	}
+}
+
+func TestNotesRequestValidation(t *testing.T) {
+	svc := NewNotesService(nil, nil, nil, "")
+	alice := auth.SetAuthContext(context.Background(), "alice", "apikey")
+	for name, tt := range map[string]struct {
+		call func(context.Context) error
+		want codes.Code
+	}{
+		"create missing user": {func(ctx context.Context) error {
+			_, err := svc.CreateNote(ctx, &pb.CreateNoteRequest{Content: "x"})
+			return err
+		}, codes.InvalidArgument},
+		"create empty": {func(ctx context.Context) error {
+			_, err := svc.CreateNote(ctx, &pb.CreateNoteRequest{UserId: "alice"})
+			return err
+		}, codes.InvalidArgument},
+		"create for bob": {func(ctx context.Context) error {
+			_, err := svc.CreateNote(ctx, &pb.CreateNoteRequest{UserId: "bob", Content: "x"})
+			return err
+		}, codes.PermissionDenied},
+		"get missing id": {func(ctx context.Context) error {
+			_, err := svc.GetNote(ctx, &pb.GetNoteRequest{UserId: "alice"})
+			return err
+		}, codes.InvalidArgument},
+		"get for bob": {func(ctx context.Context) error {
+			_, err := svc.GetNote(ctx, &pb.GetNoteRequest{UserId: "bob", Id: "n"})
+			return err
+		}, codes.PermissionDenied},
+		"list missing user": {func(ctx context.Context) error {
+			_, err := svc.ListNotes(ctx, &pb.ListNotesRequest{})
+			return err
+		}, codes.InvalidArgument},
+		"delete missing id": {func(ctx context.Context) error {
+			_, err := svc.DeleteNote(ctx, &pb.DeleteNoteRequest{UserId: "alice"})
+			return err
+		}, codes.InvalidArgument},
+		"delete for bob": {func(ctx context.Context) error {
+			_, err := svc.DeleteNote(ctx, &pb.DeleteNoteRequest{UserId: "bob", Id: "n"})
+			return err
+		}, codes.PermissionDenied},
+		"random missing user": {func(ctx context.Context) error {
+			_, err := svc.GetRandomNotes(ctx, &pb.GetRandomNotesRequest{})
+			return err
+		}, codes.InvalidArgument},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := status.Code(tt.call(alice)); got != tt.want {
+				t.Errorf("code = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUpdateNoteConcurrentDelete(t *testing.T) {
+	database, mock := attachmentDB(t)
+	expectSavedNote(mock, true, &savedNoteID{})
+	mock.ExpectQuery(`SELECT \* FROM "Note"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	svc := NewNotesService(database, nil, nil, "")
+	ctx := auth.SetAuthContext(context.Background(), "alice", "apikey")
+	if _, err := svc.UpdateNote(ctx, &pb.UpdateNoteRequest{UserId: "alice", Id: "saved-note"}); status.Code(err) != codes.NotFound {
+		t.Fatalf("UpdateNote = %v, want NotFound", err)
+	}
 }

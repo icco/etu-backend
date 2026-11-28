@@ -87,7 +87,7 @@ func TestChangePasswordWithSettings(t *testing.T) {
 			default:
 				mock.ExpectRollback()
 			}
-			user, err := database.ChangePasswordWithSettings(context.Background(), "u1", tc.current, next, nil, &name, nil, nil)
+			user, err := database.ChangePasswordWithSettingsAndAI(context.Background(), "u1", tc.current, next, nil, &name, nil, nil, nil)
 			switch {
 			case tc.want != nil:
 				if !errors.Is(err, tc.want) {

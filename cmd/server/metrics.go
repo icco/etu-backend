@@ -6,8 +6,8 @@ import (
 	grpcprom "github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.icco.me/etu-backend/internal/auth"
-	"go.uber.org/zap"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.uber.org/zap"
 	"google.golang.org/grpc"
 )
 
@@ -23,5 +23,7 @@ func newGRPCServer(registry *prometheus.Registry, authenticator *auth.Authentica
 		grpc.ChainUnaryInterceptor(metrics.UnaryServerInterceptor(), recoverUnary, unaryAuth, paywallInterceptor(authenticator, paywall)),
 		grpc.ChainStreamInterceptor(metrics.StreamServerInterceptor(), recoverStream, streamAuthInterceptor(unaryAuth), paywallStreamInterceptor(authenticator, paywall)),
 		grpc.MaxRecvMsgSize(maxRecvMsgSize),
+		grpc.MaxConcurrentStreams(maxConcurrentStreams),
+		grpc.InTapHandle(requireAuthHeader),
 	), nil
 }

@@ -122,11 +122,12 @@ func expectSavedNote(mock sqlmock.Sqlmock, update bool, id *savedNoteID) {
 		mock.ExpectQuery(`SELECT \* FROM "Note"`).WillReturnRows(sqlmock.NewRows([]string{"id", "userId", "content", "createdAt", "updatedAt"}).AddRow(id.value, "alice", "keep this text", time.Now(), time.Now()))
 		mock.ExpectExec(`UPDATE "Note"`).WillReturnResult(sqlmock.NewResult(0, 1))
 	} else {
-		mock.ExpectExec(`INSERT INTO "Note"`).WithArgs(id, "keep this text", sqlmock.AnyArg(), sqlmock.AnyArg(), "alice", nil, nil, nil).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`INSERT INTO "Note"`).WithArgs(id, "keep this text", sqlmock.AnyArg(), sqlmock.AnyArg(), "alice", nil, nil, nil, nil).WillReturnResult(sqlmock.NewResult(0, 1))
 	}
 	mock.ExpectCommit()
 	mock.ExpectQuery(`FROM "Tag"`).WillReturnRows(sqlmock.NewRows([]string{"id", "name"}))
 	mock.ExpectQuery(`FROM "NoteImage"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery(`FROM "NoteAudio"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 }
 
 func TestAttachmentPartialFailure(t *testing.T) {

@@ -1,19 +1,22 @@
 package crypto
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"os"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 )
 
 // resetEncryptionKeyCache resets the cached encryption key for testing
 func resetEncryptionKeyCache() {
-	encryptionKeyOnce = sync.Once{}
+	keyMu.Lock()
+	defer keyMu.Unlock()
 	encryptionKey = nil
-	encryptionKeyErr = nil
+	lastKeyErr = nil
+	lastKeyAttempt = time.Time{}
 }
 
 // generateTestKey generates a random 32-byte key for testing
@@ -36,11 +39,9 @@ func setTestEncryptionKey(keyBase64 string) error {
 		return nil
 	}
 
-	// Set the key and mark as initialized
-	encryptionKeyOnce.Do(func() {
-		encryptionKey = decoded
-		encryptionKeyErr = nil
-	})
+	keyMu.Lock()
+	defer keyMu.Unlock()
+	encryptionKey = decoded
 
 	return nil
 }
@@ -295,5 +296,20 @@ func TestDecryptWithDifferentKey(t *testing.T) {
 	_, err = Decrypt(ciphertext)
 	if err == nil {
 		t.Errorf("Decrypt() with different key should fail")
+	}
+}
+
+func TestLoadEncryptionKey(t *testing.T) {
+	resetEncryptionKeyCache()
+	t.Setenv("GCP_SECRET_NAME", "")
+	if err := LoadEncryptionKey(context.Background()); err != nil {
+		t.Fatalf("unconfigured: %v", err)
+	}
+	t.Setenv("GCP_SECRET_NAME", "projects/example/secrets/missing")
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/nonexistent")
+	for i := range 2 {
+		if err := LoadEncryptionKey(context.Background()); err == nil {
+			t.Fatalf("attempt %d: expected error for unreachable secret", i)
+		}
 	}
 }

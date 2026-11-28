@@ -125,6 +125,9 @@ func (s *NotesService) CreateNote(ctx context.Context, req *pb.CreateNoteRequest
 	if req.Content == "" && len(req.Images) == 0 && len(req.Audios) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "at least one of content, images, or audio files is required")
 	}
+	if err := checkContentSize(req.Content); err != nil {
+		return nil, err
+	}
 	if err := s.validateAttachments(req.Images, req.Audios); err != nil {
 		return nil, err
 	}
@@ -280,6 +283,9 @@ func (s *NotesService) UpdateNote(ctx context.Context, req *pb.UpdateNoteRequest
 	if req.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "id is required")
 	}
+	if err := checkContentSize(req.GetContent()); err != nil {
+		return nil, err
+	}
 	if err := s.validateAttachments(req.AddImages, req.AddAudios); err != nil {
 		return nil, err
 	}
@@ -314,6 +320,9 @@ func (s *NotesService) UpdateNote(ctx context.Context, req *pb.UpdateNoteRequest
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to reload note: %v", err)
 	}
+	if note == nil {
+		return nil, status.Error(codes.NotFound, "note not found")
+	}
 
 	return &pb.UpdateNoteResponse{
 		Note: s.noteToProto(ctx, note),
@@ -334,35 +343,16 @@ func (s *NotesService) DeleteNote(ctx context.Context, req *pb.DeleteNoteRequest
 		return nil, err
 	}
 
-	l := logging.FromContext(ctx)
-
-	images, err := s.db.GetImagesByNoteID(ctx, req.Id)
-	if err != nil {
-		l.Warnw("failed to get images for note before deletion", "note_id", req.Id, zap.Error(err))
-	}
-
-	audios, err := s.db.GetAudiosByNoteID(ctx, req.Id)
-	if err != nil {
-		l.Warnw("failed to get audios for note before deletion", "note_id", req.Id, zap.Error(err))
-	}
-
-	deleted, err := s.db.DeleteNote(ctx, req.UserId, req.Id)
+	deleted, objects, err := s.db.DeleteNoteWithMedia(ctx, req.UserId, req.Id)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to delete note: %v", err)
 	}
 
-	if deleted && s.storage != nil {
-		for _, img := range images {
-			if err := s.storage.DeleteImage(ctx, img.GCSObjectName); err != nil {
-				l.Errorw("failed to delete image from GCS", "object_name", img.GCSObjectName, zap.Error(err))
-			}
-		}
-	}
-
-	if deleted && s.storage != nil {
-		for _, aud := range audios {
-			if err := s.storage.DeleteImage(ctx, aud.GCSObjectName); err != nil {
-				l.Errorw("failed to delete audio from GCS", "object_name", aud.GCSObjectName, zap.Error(err))
+	l := logging.FromContext(ctx)
+	if s.storage != nil {
+		for _, name := range objects {
+			if err := s.storage.DeleteImage(ctx, name); err != nil {
+				l.Errorw("failed to delete media from GCS", "object_name", name, zap.Error(err))
 			}
 		}
 	}
@@ -462,6 +452,7 @@ func (s *NotesService) GetRandomNotes(ctx context.Context, req *pb.GetRandomNote
 	if count <= 0 {
 		count = 5 // Default to 5 notes
 	}
+	count = min(count, MaxNotesLimit)
 
 	notes, err := s.db.GetRandomNotes(ctx, req.UserId, count)
 	if err != nil {

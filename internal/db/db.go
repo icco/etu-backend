@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	gormlogger "gorm.io/gorm/logger"
 	gormtracing "gorm.io/plugin/opentelemetry/tracing"
 )
@@ -28,6 +30,11 @@ type DB struct {
 	conn         *gorm.DB
 	paywallGrace time.Duration
 }
+
+// tagLockNamespace is the first pg_advisory_xact_lock key for per-user tag writes.
+const tagLockNamespace = 7401
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // Re-exported model types for backwards compatibility.
 type (
@@ -47,20 +54,23 @@ type (
 	NoteAudio = models.NoteAudio
 )
 
-// encryptNotionKey encrypts a Notion API key if encryption is available.
-// If ENCRYPTION_KEY is not set, it logs a warning and returns the plaintext.
-func (db *DB) encryptNotionKey(ctx context.Context, key string) string {
+// encryptNotionKey encrypts a Notion API key. Only when GCP_SECRET_NAME is
+// unset does it log a warning and return the plaintext.
+func (db *DB) encryptNotionKey(ctx context.Context, key string) (string, error) {
 	if key == "" {
-		return ""
+		return "", nil
 	}
 
-	encrypted, err := crypto.Encrypt(key)
+	encrypted, err := crypto.EncryptContext(ctx, key)
+	if errors.Is(err, crypto.ErrNotConfigured) {
+		logging.FromContext(ctx).Warnw("encryption not configured, storing Notion key in plaintext", zap.Error(err))
+		return key, nil
+	}
 	if err != nil {
-		logging.FromContext(ctx).Warnw("failed to encrypt Notion key, storing in plaintext", zap.Error(err))
-		return key
+		return "", fmt.Errorf("failed to encrypt Notion key: %w", err)
 	}
 
-	return encrypted
+	return encrypted, nil
 }
 
 // decryptNotionKey decrypts a Notion API key, falling back to treating it as
@@ -176,7 +186,7 @@ func (db *DB) ListNotes(ctx context.Context, userID, search string, tags []strin
 
 	// Search filter (remaining text after tag: extraction)
 	if remainingSearch != "" {
-		query = query.Where("content ILIKE ?", "%"+remainingSearch+"%")
+		query = query.Where(`content ILIKE ? ESCAPE '\'`, "%"+likeEscaper.Replace(remainingSearch)+"%")
 	}
 
 	// Date filters
@@ -197,56 +207,43 @@ func (db *DB) ListNotes(ctx context.Context, userID, search string, tags []strin
 		return nil, 0, fmt.Errorf("failed to query notes: %w", err)
 	}
 
-	if len(notes) == 0 {
-		return notes, int(total), nil
+	if err := db.loadNoteData(ctx, notes); err != nil {
+		return nil, 0, err
 	}
+	return notes, int(total), nil
+}
 
-	// Collect note IDs for batch fetching
+// loadNoteData batch-loads tags, images, and audio onto notes.
+func (db *DB) loadNoteData(ctx context.Context, notes []Note) error {
+	if len(notes) == 0 {
+		return nil
+	}
 	noteIDs := make([]string, len(notes))
 	for i, n := range notes {
 		noteIDs[i] = n.ID
 	}
-
-	// Batch fetch tags for all notes
-	tagsByNoteID, err := db.getTagsForNotes(ctx, noteIDs)
+	tags, err := db.getTagsForNotes(ctx, noteIDs)
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to batch fetch tags: %w", err)
+		return fmt.Errorf("failed to batch fetch tags: %w", err)
 	}
-
-	// Batch fetch images for all notes
-	imagesByNoteID, err := db.getImagesForNotes(ctx, noteIDs)
+	images, err := db.getImagesForNotes(ctx, noteIDs)
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to batch fetch images: %w", err)
+		return fmt.Errorf("failed to batch fetch images: %w", err)
 	}
-
-	// Assign tags and images to notes
+	var audios []NoteAudio
+	if err := db.conn.WithContext(ctx).Where(`"noteId" IN ?`, noteIDs).Order(`"createdAt" ASC`).Find(&audios).Error; err != nil {
+		return fmt.Errorf("failed to batch fetch audios: %w", err)
+	}
+	audiosByNote := make(map[string][]NoteAudio, len(notes))
+	for _, a := range audios {
+		audiosByNote[a.NoteID] = append(audiosByNote[a.NoteID], a)
+	}
 	for i := range notes {
-		notes[i].Tags = tagsByNoteID[notes[i].ID]
-		notes[i].Images = imagesByNoteID[notes[i].ID]
+		notes[i].Tags = tags[notes[i].ID]
+		notes[i].Images = images[notes[i].ID]
+		notes[i].Audios = audiosByNote[notes[i].ID]
 	}
-
-	return notes, int(total), nil
-}
-
-// getNoteTags retrieves tags for a note
-func (db *DB) getNoteTags(ctx context.Context, noteID string) ([]Tag, error) {
-	var tags []Tag
-	err := db.conn.WithContext(ctx).
-		Joins(`JOIN "NoteTag" ON "Tag".id = "NoteTag"."tagId"`).
-		Where(`"NoteTag"."noteId" = ?`, noteID).
-		Order(`"Tag".name`).
-		Find(&tags).Error
-	return tags, err
-}
-
-// getNoteImages retrieves images for a note
-func (db *DB) getNoteImages(ctx context.Context, noteID string) ([]NoteImage, error) {
-	var images []NoteImage
-	err := db.conn.WithContext(ctx).
-		Where(`"noteId" = ?`, noteID).
-		Order(`"createdAt" ASC`).
-		Find(&images).Error
-	return images, err
+	return nil
 }
 
 // noteTagResult is used for batch fetching tags with their note associations
@@ -318,20 +315,15 @@ func (db *DB) GetNote(ctx context.Context, userID, noteID string) (*Note, error)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get note: %w", result.Error)
 	}
+	return db.withNoteData(ctx, note)
+}
 
-	tags, err := db.getNoteTags(ctx, note.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get tags for note: %w", err)
+func (db *DB) withNoteData(ctx context.Context, note Note) (*Note, error) {
+	notes := []Note{note}
+	if err := db.loadNoteData(ctx, notes); err != nil {
+		return nil, err
 	}
-	note.Tags = tags
-
-	images, err := db.getNoteImages(ctx, note.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get images for note: %w", err)
-	}
-	note.Images = images
-
-	return &note, nil
+	return &notes[0], nil
 }
 
 // CreateNote creates a new note with optional tags
@@ -355,57 +347,54 @@ func (db *DB) CreateNote(ctx context.Context, userID, content string, tagNames [
 			return fmt.Errorf("failed to insert note: %w", err)
 		}
 
-		// Create tags and link them
-		for _, tagName := range tagNames {
-			tagName = strings.ToLower(strings.TrimSpace(tagName))
-			if tagName == "" {
-				continue
-			}
-
-			var tag models.Tag
-			result := tx.Where(`"userId" = ? AND LOWER(name) = ?`, userID, tagName).First(&tag)
-			if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-				tag = models.Tag{
-					ID:        models.GenerateCUID(),
-					Name:      tagName,
-					CreatedAt: now,
-					UserID:    userID,
-				}
-				if err := tx.Create(&tag).Error; err != nil {
-					return fmt.Errorf("failed to create tag: %w", err)
-				}
-			} else if result.Error != nil {
-				return result.Error
-			}
-
-			// Link note to tag
-			noteTag := models.NoteTag{NoteID: note.ID, TagID: tag.ID}
-			if err := tx.Create(&noteTag).Error; err != nil {
-				return fmt.Errorf("failed to link note to tag: %w", err)
-			}
-		}
-
-		return nil
+		_, err := LinkTags(tx, userID, note.ID, tagNames)
+		return err
 	})
 
 	if err != nil {
 		return nil, err
 	}
+	return db.withNoteData(ctx, note)
+}
 
-	// Reload tags and images
-	tags, err := db.getNoteTags(ctx, note.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get tags for note: %w", err)
+// LinkTags finds or creates each normalized tag name for userID and links it to noteID,
+// skipping links that already exist. It must run inside tx and reports whether any link was added.
+func LinkTags(tx *gorm.DB, userID, noteID string, tagNames []string) (bool, error) {
+	names := slices.Compact(slices.Sorted(slices.Values(normalizeTagNames(tagNames))))
+	if len(names) == 0 {
+		return false, nil
 	}
-	note.Tags = tags
-
-	images, err := db.getNoteImages(ctx, note.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get images for note: %w", err)
+	// Tag has no unique index, so serialize find-or-create per user.
+	if err := tx.Exec(`SELECT pg_advisory_xact_lock(?, hashtext(?))`, tagLockNamespace, userID).Error; err != nil {
+		return false, fmt.Errorf("lock tags: %w", err)
 	}
-	note.Images = images
-
-	return &note, nil
+	var existing []Tag
+	if err := tx.Where(`"userId" = ? AND LOWER(name) IN ?`, userID, names).Order("id").Find(&existing).Error; err != nil {
+		return false, fmt.Errorf("failed to find tags: %w", err)
+	}
+	byName := make(map[string]Tag, len(names))
+	for _, tag := range existing {
+		if _, ok := byName[strings.ToLower(tag.Name)]; !ok {
+			byName[strings.ToLower(tag.Name)] = tag
+		}
+	}
+	now := time.Now()
+	links := make([]models.NoteTag, 0, len(names))
+	for _, name := range names {
+		tag, ok := byName[name]
+		if !ok {
+			tag = Tag{ID: models.GenerateCUID(), Name: name, CreatedAt: now, UserID: userID}
+			if err := tx.Create(&tag).Error; err != nil {
+				return false, fmt.Errorf("failed to create tag: %w", err)
+			}
+		}
+		links = append(links, models.NoteTag{NoteID: noteID, TagID: tag.ID})
+	}
+	result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&links)
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to link note to tag: %w", result.Error)
+	}
+	return result.RowsAffected > 0, nil
 }
 
 // UpdateNote updates an existing note
@@ -427,6 +416,9 @@ func (db *DB) UpdateNote(ctx context.Context, userID, noteID string, content *st
 
 		now := time.Now()
 		if content != nil {
+			if *content != note.Content {
+				note.AITaggedAt = nil
+			}
 			note.Content = *content
 		}
 		note.UpdatedAt = now
@@ -442,33 +434,8 @@ func (db *DB) UpdateNote(ctx context.Context, userID, noteID string, content *st
 				return fmt.Errorf("failed to remove tag links: %w", err)
 			}
 
-			// Add new tags
-			for _, tagName := range tagNames {
-				tagName = strings.ToLower(strings.TrimSpace(tagName))
-				if tagName == "" {
-					continue
-				}
-
-				var tag models.Tag
-				result := tx.Where(`"userId" = ? AND LOWER(name) = ?`, userID, tagName).First(&tag)
-				if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-					tag = models.Tag{
-						ID:        models.GenerateCUID(),
-						Name:      tagName,
-						CreatedAt: now,
-						UserID:    userID,
-					}
-					if err := tx.Create(&tag).Error; err != nil {
-						return fmt.Errorf("failed to create tag: %w", err)
-					}
-				} else if result.Error != nil {
-					return result.Error
-				}
-
-				noteTag := models.NoteTag{NoteID: noteID, TagID: tag.ID}
-				if err := tx.Create(&noteTag).Error; err != nil {
-					return fmt.Errorf("failed to link note to tag: %w", err)
-				}
+			if _, err := LinkTags(tx, userID, noteID, tagNames); err != nil {
+				return err
 			}
 		}
 
@@ -482,30 +449,54 @@ func (db *DB) UpdateNote(ctx context.Context, userID, noteID string, content *st
 	if note.ID == "" {
 		return nil, nil
 	}
-
-	// Reload tags and images
-	tags, err := db.getNoteTags(ctx, note.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get tags for note: %w", err)
-	}
-	note.Tags = tags
-
-	images, err := db.getNoteImages(ctx, note.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get images for note: %w", err)
-	}
-	note.Images = images
-
-	return &note, nil
+	return db.withNoteData(ctx, note)
 }
 
-// DeleteNote deletes a note by ID for a user
+// DeleteNote deletes a user's note together with its tag links, images, and audio rows.
 func (db *DB) DeleteNote(ctx context.Context, userID, noteID string) (bool, error) {
-	result := db.conn.WithContext(ctx).Where(`id = ? AND "userId" = ?`, noteID, userID).Delete(&Note{})
-	if result.Error != nil {
-		return false, fmt.Errorf("failed to delete note: %w", result.Error)
+	deleted, _, err := db.DeleteNoteWithMedia(ctx, userID, noteID)
+	return deleted, err
+}
+
+// DeleteNoteWithMedia is DeleteNote that also returns the GCS object names of
+// the image and audio rows it removed, read under the same note lock.
+func (db *DB) DeleteNoteWithMedia(ctx context.Context, userID, noteID string) (bool, []string, error) {
+	var deleted bool
+	var objects []string
+	err := db.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var ids []string
+		if err := tx.Raw(`SELECT id FROM "Note" WHERE id = ? AND "userId" = ? FOR UPDATE`, noteID, userID).Scan(&ids).Error; err != nil {
+			return fmt.Errorf("failed to lock note: %w", err)
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		for _, stmt := range []string{
+			`DELETE FROM "NoteImage" WHERE "noteId" = ? RETURNING "gcsObjectName"`,
+			`DELETE FROM "NoteAudio" WHERE "noteId" = ? RETURNING "gcsObjectName"`,
+		} {
+			var names []string
+			if err := tx.Raw(stmt, noteID).Scan(&names).Error; err != nil {
+				return fmt.Errorf("failed to delete note media: %w", err)
+			}
+			objects = append(objects, names...)
+		}
+		for _, stmt := range []string{
+			`DELETE FROM "NoteTag" WHERE "noteId" = ?`,
+			`DELETE FROM "note_tags" WHERE "note_id" = ?`,
+			`DELETE FROM "Note" WHERE id = ?`,
+		} {
+			if err := tx.Exec(stmt, noteID).Error; err != nil {
+				return fmt.Errorf("failed to delete note: %w", err)
+			}
+		}
+		deleted = true
+		return nil
+	})
+	if err != nil {
+		return false, nil, err
 	}
-	return result.RowsAffected > 0, nil
+	return deleted, objects, nil
 }
 
 // AddImageToNote adds an image to a note
@@ -525,51 +516,6 @@ func (db *DB) AddImageToNote(ctx context.Context, noteID string, image *NoteImag
 	})
 }
 
-// RemoveImageFromNote removes an image from a note and returns the GCS object name for cleanup
-func (db *DB) RemoveImageFromNote(ctx context.Context, userID, noteID, imageID string) (string, error) {
-	// First verify the note belongs to the user
-	var note Note
-	result := db.conn.WithContext(ctx).Where(`id = ? AND "userId" = ?`, noteID, userID).First(&note)
-	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return "", fmt.Errorf("note not found")
-	}
-	if result.Error != nil {
-		return "", fmt.Errorf("failed to verify note ownership: %w", result.Error)
-	}
-
-	// Get the image to return the GCS object name
-	var image NoteImage
-	result = db.conn.WithContext(ctx).Where(`id = ? AND "noteId" = ?`, imageID, noteID).First(&image)
-	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return "", nil // Image doesn't exist, nothing to delete
-	}
-	if result.Error != nil {
-		return "", fmt.Errorf("failed to get image: %w", result.Error)
-	}
-
-	// Delete the image
-	if err := db.conn.WithContext(ctx).Delete(&image).Error; err != nil {
-		return "", fmt.Errorf("failed to delete image: %w", err)
-	}
-
-	return image.GCSObjectName, nil
-}
-
-// GetNoteImages retrieves all images for a note (public version)
-func (db *DB) GetNoteImages(ctx context.Context, noteID string) ([]NoteImage, error) {
-	return db.getNoteImages(ctx, noteID)
-}
-
-// GetImagesByNoteID retrieves images for a note for deletion purposes
-func (db *DB) GetImagesByNoteID(ctx context.Context, noteID string) ([]NoteImage, error) {
-	var images []NoteImage
-	err := db.conn.WithContext(ctx).Where(`"noteId" = ?`, noteID).Find(&images).Error
-	if err != nil {
-		return nil, fmt.Errorf("failed to get images: %w", err)
-	}
-	return images, nil
-}
-
 // AddAudioToNote adds an audio file to a note
 func (db *DB) AddAudioToNote(ctx context.Context, noteID string, audio *NoteAudio) error {
 	audio.NoteID = noteID
@@ -585,90 +531,6 @@ func (db *DB) AddAudioToNote(ctx context.Context, noteID string, audio *NoteAudi
 		}
 		return nil
 	})
-}
-
-// RemoveAudioFromNote removes an audio file from a note and returns the GCS object name for cleanup
-func (db *DB) RemoveAudioFromNote(ctx context.Context, userID, noteID, audioID string) (string, error) {
-	// First verify the note belongs to the user
-	var note Note
-	result := db.conn.WithContext(ctx).Where(`id = ? AND "userId" = ?`, noteID, userID).First(&note)
-	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return "", fmt.Errorf("note not found")
-	}
-	if result.Error != nil {
-		return "", fmt.Errorf("failed to verify note ownership: %w", result.Error)
-	}
-
-	// Get the audio to return the GCS object name
-	var audio NoteAudio
-	result = db.conn.WithContext(ctx).Where(`id = ? AND "noteId" = ?`, audioID, noteID).First(&audio)
-	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return "", nil // Audio doesn't exist, nothing to delete
-	}
-	if result.Error != nil {
-		return "", fmt.Errorf("failed to get audio: %w", result.Error)
-	}
-
-	// Delete the audio
-	if err := db.conn.WithContext(ctx).Delete(&audio).Error; err != nil {
-		return "", fmt.Errorf("failed to delete audio: %w", err)
-	}
-
-	return audio.GCSObjectName, nil
-}
-
-// GetAudiosByNoteID retrieves audio files for a note for deletion purposes
-func (db *DB) GetAudiosByNoteID(ctx context.Context, noteID string) ([]NoteAudio, error) {
-	var audios []NoteAudio
-	err := db.conn.WithContext(ctx).Where(`"noteId" = ?`, noteID).Find(&audios).Error
-	if err != nil {
-		return nil, fmt.Errorf("failed to get audios: %w", err)
-	}
-	return audios, nil
-}
-
-// GetImagesWithoutExtractedText returns all images that don't have extracted text yet
-func (db *DB) GetImagesWithoutExtractedText(ctx context.Context) ([]NoteImage, error) {
-	var images []NoteImage
-	err := db.conn.WithContext(ctx).Where(`"extractedText" = ?`, "").Find(&images).Error
-	if err != nil {
-		return nil, fmt.Errorf("failed to get images without extracted text: %w", err)
-	}
-	return images, nil
-}
-
-// UpdateImageExtractedText updates the extracted text for an image
-func (db *DB) UpdateImageExtractedText(ctx context.Context, imageID string, extractedText string) error {
-	result := db.conn.WithContext(ctx).Model(&NoteImage{}).Where("id = ?", imageID).Update("extractedText", extractedText)
-	if result.Error != nil {
-		return fmt.Errorf("failed to update image extracted text: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return fmt.Errorf("image not found")
-	}
-	return nil
-}
-
-// GetAudiosWithoutTranscription returns all audio files that don't have transcribed text yet
-func (db *DB) GetAudiosWithoutTranscription(ctx context.Context) ([]NoteAudio, error) {
-	var audios []NoteAudio
-	err := db.conn.WithContext(ctx).Where(`"transcribedText" = ?`, "").Find(&audios).Error
-	if err != nil {
-		return nil, fmt.Errorf("failed to get audios without transcription: %w", err)
-	}
-	return audios, nil
-}
-
-// UpdateAudioTranscribedText updates the transcribed text for an audio file
-func (db *DB) UpdateAudioTranscribedText(ctx context.Context, audioID string, transcribedText string) error {
-	result := db.conn.WithContext(ctx).Model(&NoteAudio{}).Where("id = ?", audioID).Update("transcribedText", transcribedText)
-	if result.Error != nil {
-		return fmt.Errorf("failed to update audio transcribed text: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return fmt.Errorf("audio not found")
-	}
-	return nil
 }
 
 // ListTags retrieves all tags for a user with usage counts
@@ -919,25 +781,6 @@ func (db *DB) updateUserStripeCustomer(ctx context.Context, userID string, in St
 	return db.GetUser(ctx, userID)
 }
 
-// IsAccountLocked checks if a user account is locked or disabled
-func (db *DB) IsAccountLocked(ctx context.Context, userID string) (bool, error) {
-	var user User
-	result := db.conn.WithContext(ctx).Select(`disabled, "failedLoginAttempts", "lastFailedLogin"`).Where("id = ?", userID).First(&user)
-	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return false, fmt.Errorf("user not found")
-	}
-	if result.Error != nil {
-		return false, fmt.Errorf("failed to get user: %w", result.Error)
-	}
-
-	// Check if disabled
-	if user.Disabled {
-		return true, nil
-	}
-
-	return LockoutRemaining(user.FailedLoginAttempts, user.LastFailedLogin, time.Now()) > 0, nil
-}
-
 // RecordFailedLogin increments consecutive failed login attempts, which drive LockoutRemaining
 func (db *DB) RecordFailedLogin(ctx context.Context, userID string) error {
 	result := db.conn.WithContext(ctx).Model(&User{}).Where("id = ?", userID).UpdateColumns(map[string]interface{}{
@@ -963,42 +806,6 @@ func (db *DB) RecordSuccessfulLogin(ctx context.Context, userID string) error {
 	result := db.conn.WithContext(ctx).Model(&User{}).Where("id = ?", userID).Updates(updates)
 	if result.Error != nil {
 		return fmt.Errorf("failed to clear failed login attempts: %w", result.Error)
-	}
-
-	return nil
-}
-
-// DisableUser disables a user account with a reason
-func (db *DB) DisableUser(ctx context.Context, userID string, reason string) error {
-	updates := map[string]interface{}{
-		"disabled":       true,
-		"disabledReason": reason,
-	}
-
-	result := db.conn.WithContext(ctx).Model(&User{}).Where("id = ?", userID).Updates(updates)
-	if result.Error != nil {
-		return fmt.Errorf("failed to disable user: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return fmt.Errorf("user not found")
-	}
-
-	return nil
-}
-
-// EnableUser re-enables a user account
-func (db *DB) EnableUser(ctx context.Context, userID string) error {
-	updates := map[string]interface{}{
-		"disabled":       false,
-		"disabledReason": nil,
-	}
-
-	result := db.conn.WithContext(ctx).Model(&User{}).Where("id = ?", userID).Updates(updates)
-	if result.Error != nil {
-		return fmt.Errorf("failed to enable user: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return fmt.Errorf("user not found")
 	}
 
 	return nil
@@ -1052,25 +859,6 @@ func (db *DB) DeleteApiKey(ctx context.Context, userID, keyID string) (bool, err
 	return result.RowsAffected > 0, nil
 }
 
-// GetApiKeysByPrefix retrieves API keys by prefix for verification.
-//
-//nolint:revive // matches proto-generated naming
-func (db *DB) GetApiKeysByPrefix(ctx context.Context, keyPrefix string) ([]ApiKey, error) {
-	var keys []ApiKey
-	err := db.conn.WithContext(ctx).Where(`"keyPrefix" = ?`, keyPrefix).Find(&keys).Error
-	if err != nil {
-		return nil, fmt.Errorf("failed to query API keys: %w", err)
-	}
-	return keys, nil
-}
-
-// UpdateApiKeyLastUsed updates the lastUsed timestamp for an API key.
-//
-//nolint:revive // matches proto-generated naming
-func (db *DB) UpdateApiKeyLastUsed(ctx context.Context, keyID string) error {
-	return db.conn.WithContext(ctx).Model(&ApiKey{}).Where("id = ?", keyID).Update("lastUsed", time.Now()).Error
-}
-
 // GetNotesWithFewTags retrieves notes for a user that have fewer than maxTags tags
 func (db *DB) GetNotesWithFewTags(ctx context.Context, userID string, maxTags int) ([]Note, error) {
 	var notes []Note
@@ -1089,15 +877,20 @@ func (db *DB) GetNotesWithFewTags(ctx context.Context, userID string, maxTags in
 		return nil, fmt.Errorf("failed to query notes with few tags: %w", err)
 	}
 
-	// Fetch tags for each note
-	for i := range notes {
-		tags, err := db.getNoteTags(ctx, notes[i].ID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get tags for note %s: %w", notes[i].ID, err)
-		}
-		notes[i].Tags = tags
+	if len(notes) == 0 {
+		return notes, nil
 	}
-
+	noteIDs := make([]string, len(notes))
+	for i, n := range notes {
+		noteIDs[i] = n.ID
+	}
+	tags, err := db.getTagsForNotes(ctx, noteIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get tags for notes: %w", err)
+	}
+	for i := range notes {
+		notes[i].Tags = tags[notes[i].ID]
+	}
 	return notes, nil
 }
 
@@ -1109,7 +902,7 @@ func (db *DB) AddTagsToNote(ctx context.Context, userID, noteID string, tagNames
 		}
 		// Verify note ownership
 		var note Note
-		result := tx.Where(`id = ? AND "userId" = ?`, noteID, userID).First(&note)
+		result := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(`id = ? AND "userId" = ?`, noteID, userID).First(&note)
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("note not found")
 		}
@@ -1117,51 +910,12 @@ func (db *DB) AddTagsToNote(ctx context.Context, userID, noteID string, tagNames
 			return fmt.Errorf("failed to verify note ownership: %w", result.Error)
 		}
 
-		now := time.Now()
-		tagsAdded := false
-
-		// Add new tags
-		for _, tagName := range tagNames {
-			tagName = strings.ToLower(strings.TrimSpace(tagName))
-			if tagName == "" {
-				continue
-			}
-
-			// Find or create the tag
-			var tag models.Tag
-			result := tx.Where(`"userId" = ? AND LOWER(name) = ?`, userID, tagName).First(&tag)
-			if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-				tag = models.Tag{
-					ID:        models.GenerateCUID(),
-					Name:      tagName,
-					CreatedAt: now,
-					UserID:    userID,
-				}
-				if err := tx.Create(&tag).Error; err != nil {
-					return fmt.Errorf("failed to create tag: %w", err)
-				}
-			} else if result.Error != nil {
-				return result.Error
-			}
-
-			// Check if the tag is already linked to the note
-			var noteTag models.NoteTag
-			result = tx.Where(`"noteId" = ? AND "tagId" = ?`, noteID, tag.ID).First(&noteTag)
-			if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-				// Link note to tag if not already linked
-				noteTag = models.NoteTag{NoteID: noteID, TagID: tag.ID}
-				if err := tx.Create(&noteTag).Error; err != nil {
-					return fmt.Errorf("failed to link note to tag: %w", err)
-				}
-				tagsAdded = true
-			} else if result.Error != nil {
-				return result.Error
-			}
+		tagsAdded, err := LinkTags(tx, userID, noteID, tagNames)
+		if err != nil {
+			return err
 		}
-
-		// Update the note's updatedAt timestamp if tags were added
 		if tagsAdded {
-			if err := tx.Model(&note).Update(colUpdatedAt, now).Error; err != nil {
+			if err := tx.Model(&note).Update(colUpdatedAt, time.Now()).Error; err != nil {
 				return fmt.Errorf("failed to update note timestamp: %w", err)
 			}
 		}
@@ -1190,11 +944,6 @@ func (db *DB) GetUserSettings(ctx context.Context, userID string) (*User, error)
 	return &user, nil
 }
 
-// UpdateUserSettings updates or creates user settings
-func (db *DB) UpdateUserSettings(ctx context.Context, userID string, notionKey, name, password, notionDatabaseName, profileImageGCSObject *string) (*User, error) {
-	return db.UpdateUserSettingsWithAI(ctx, userID, notionKey, name, password, notionDatabaseName, profileImageGCSObject, nil)
-}
-
 // UpdateUserSettingsWithAI is UpdateUserSettings that also sets aiEnabled in the same update when non-nil.
 func (db *DB) UpdateUserSettingsWithAI(ctx context.Context, userID string, notionKey, name, password, notionDatabaseName, profileImageGCSObject *string, aiEnabled *bool) (*User, error) {
 	now := time.Now()
@@ -1214,7 +963,10 @@ func (db *DB) UpdateUserSettingsWithAI(ctx context.Context, userID string, notio
 	}
 	if notionKey != nil {
 		// Encrypt the Notion key before storing
-		encrypted := db.encryptNotionKey(ctx, *notionKey)
+		encrypted, err := db.encryptNotionKey(ctx, *notionKey)
+		if err != nil {
+			return nil, err
+		}
 		updates[colNotionKey] = encrypted
 	}
 	if name != nil {
@@ -1302,34 +1054,9 @@ func (db *DB) GetRandomNotes(ctx context.Context, userID string, count int) ([]N
 		return nil, fmt.Errorf("failed to query random notes: %w", err)
 	}
 
-	if len(notes) == 0 {
-		return notes, nil
+	if err := db.loadNoteData(ctx, notes); err != nil {
+		return nil, err
 	}
-
-	// Collect note IDs for batch fetching
-	noteIDs := make([]string, len(notes))
-	for i, n := range notes {
-		noteIDs[i] = n.ID
-	}
-
-	// Batch fetch tags for all notes
-	tagsByNoteID, err := db.getTagsForNotes(ctx, noteIDs)
-	if err != nil {
-		return nil, fmt.Errorf("failed to batch fetch tags: %w", err)
-	}
-
-	// Batch fetch images for all notes
-	imagesByNoteID, err := db.getImagesForNotes(ctx, noteIDs)
-	if err != nil {
-		return nil, fmt.Errorf("failed to batch fetch images: %w", err)
-	}
-
-	// Assign tags and images to notes
-	for i := range notes {
-		notes[i].Tags = tagsByNoteID[notes[i].ID]
-		notes[i].Images = imagesByNoteID[notes[i].ID]
-	}
-
 	return notes, nil
 }
 
@@ -1391,36 +1118,15 @@ func (db *DB) GetStats(ctx context.Context, userID string) (totalBlips, uniqueTa
 		return 0, 0, 0, fmt.Errorf("failed to count tags: %w", err)
 	}
 
-	// Calculate total words written using batch processing to avoid memory issues
-	const batchSize = 1000
-	var offset int
-
-	for {
-		var notes []Note
-		notesQuery := db.conn.WithContext(ctx).Model(&Note{}).Select("content").Limit(batchSize).Offset(offset)
-		if userID != "" {
-			notesQuery = notesQuery.Where(`"userId" = ?`, userID)
-		}
-		if err = notesQuery.Find(&notes).Error; err != nil {
-			return 0, 0, 0, fmt.Errorf("failed to fetch notes for word count: %w", err)
-		}
-
-		// If no more notes, we're done
-		if len(notes) == 0 {
-			break
-		}
-
-		// Count words in this batch
-		for _, note := range notes {
-			wordsWritten += countWords(note.Content)
-		}
-
-		// If we got fewer notes than the batch size, we're done
-		if len(notes) < batchSize {
-			break
-		}
-
-		offset += batchSize
+	// The class matches unicode.IsSpace, which Postgres \s alone does not under every locale.
+	wordsSQL := `SELECT count(*) FROM "Note", regexp_matches("Note".content, '[^\s\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+', 'g')`
+	var wordsArgs []any
+	if userID != "" {
+		wordsSQL += ` WHERE "userId" = ?`
+		wordsArgs = append(wordsArgs, userID)
+	}
+	if err = db.conn.WithContext(ctx).Raw(wordsSQL, wordsArgs...).Scan(&wordsWritten).Error; err != nil {
+		return 0, 0, 0, fmt.Errorf("failed to count words: %w", err)
 	}
 
 	return totalBlips, uniqueTags, wordsWritten, nil

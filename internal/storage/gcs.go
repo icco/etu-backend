@@ -72,19 +72,8 @@ func (c *Client) UploadImage(ctx context.Context, objectName string, data []byte
 
 // GetSignedURL generates a signed URL for accessing an object.
 // The URL is valid for SignedURLDuration.
-func (c *Client) GetSignedURL(_ context.Context, objectName string) (string, error) {
-	opts := &storage.SignedURLOptions{
-		Scheme:  storage.SigningSchemeV4,
-		Method:  "GET",
-		Expires: time.Now().Add(SignedURLDuration),
-	}
-
-	url, err := c.client.Bucket(c.bucket).SignedURL(objectName, opts)
-	if err != nil {
-		return "", fmt.Errorf("failed to create signed URL: %w", err)
-	}
-
-	return url, nil
+func (c *Client) GetSignedURL(ctx context.Context, objectName string) (string, error) {
+	return c.GetSignedURLWithExpiry(ctx, objectName, SignedURLDuration)
 }
 
 // DeleteImage deletes an image from GCS.

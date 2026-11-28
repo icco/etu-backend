@@ -393,22 +393,6 @@ func (c *Client) UpdatePost(ctx context.Context, pageID, content string, tags []
 	return nil
 }
 
-// ArchivePost archives (soft-deletes) a Notion page.
-func (c *Client) ArchivePost(ctx context.Context, pageID string) error {
-	client := c.getClient()
-
-	updateReq := &notionapi.PageUpdateRequest{
-		Archived: true,
-	}
-
-	_, err := client.Page.Update(ctx, notionapi.PageID(pageID), updateReq)
-	if err != nil {
-		return fmt.Errorf("failed to archive page: %w", err)
-	}
-
-	return nil
-}
-
 // replacePageContent deletes all existing blocks and adds new content.
 func (c *Client) replacePageContent(ctx context.Context, client *notionapi.Client, pageID, content string) error {
 	// First, get all existing blocks

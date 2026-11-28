@@ -91,34 +91,8 @@ func (db *DB) ExportNotes(ctx context.Context, userID string, cursor *ExportCurs
 	if err := query.Order(`"createdAt" ASC, id ASC`).Limit(limit).Find(&notes).Error; err != nil {
 		return nil, fmt.Errorf("export notes: %w", err)
 	}
-	if len(notes) == 0 {
-		return notes, nil
-	}
-
-	noteIDs := make([]string, len(notes))
-	for i, n := range notes {
-		noteIDs[i] = n.ID
-	}
-	tags, err := db.getTagsForNotes(ctx, noteIDs)
-	if err != nil {
-		return nil, fmt.Errorf("export note tags: %w", err)
-	}
-	images, err := db.getImagesForNotes(ctx, noteIDs)
-	if err != nil {
-		return nil, fmt.Errorf("export note images: %w", err)
-	}
-	var audios []NoteAudio
-	if err := db.conn.WithContext(ctx).Where(`"noteId" IN ?`, noteIDs).Order(`"createdAt" ASC`).Find(&audios).Error; err != nil {
-		return nil, fmt.Errorf("export note audios: %w", err)
-	}
-	audiosByNote := make(map[string][]NoteAudio)
-	for _, a := range audios {
-		audiosByNote[a.NoteID] = append(audiosByNote[a.NoteID], a)
-	}
-	for i := range notes {
-		notes[i].Tags = tags[notes[i].ID]
-		notes[i].Images = images[notes[i].ID]
-		notes[i].Audios = audiosByNote[notes[i].ID]
+	if err := db.loadNoteData(ctx, notes); err != nil {
+		return nil, fmt.Errorf("export notes: %w", err)
 	}
 	return notes, nil
 }

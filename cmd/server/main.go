@@ -17,6 +17,7 @@ import (
 	"go.icco.me/etu-backend/internal/ai"
 	"go.icco.me/etu-backend/internal/auth"
 	"go.icco.me/etu-backend/internal/billing"
+	"go.icco.me/etu-backend/internal/crypto"
 	"go.icco.me/etu-backend/internal/db"
 	"go.icco.me/etu-backend/internal/logger"
 	"go.icco.me/etu-backend/internal/service"
@@ -111,15 +112,14 @@ func run(log *zap.SugaredLogger) error {
 
 	log.Infow("database initialized")
 
-	authenticator, err := auth.New()
+	if err := crypto.LoadEncryptionKey(rootCtx); err != nil {
+		return fmt.Errorf("failed to load encryption key: %w", err)
+	}
+
+	authenticator, err := auth.NewFromDB(database)
 	if err != nil {
 		return fmt.Errorf("failed to initialize authenticator: %w", err)
 	}
-	defer func() {
-		if err := authenticator.Close(); err != nil {
-			log.Errorw("error closing authenticator", zap.Error(err))
-		}
-	}()
 	log.Infow("authenticator initialized")
 
 	var storageClient *storage.Client
@@ -181,6 +181,7 @@ func run(log *zap.SugaredLogger) error {
 	tagsService := service.NewTagsService(database)
 	authService := service.NewAuthService(database)
 	apiKeysService := service.NewApiKeysService(database)
+	apiKeysService.SetVerifier(authenticator)
 	userSettingsService := service.NewUserSettingsService(database, storageClient, imgixDomain)
 	statsService := service.NewStatsService(database)
 

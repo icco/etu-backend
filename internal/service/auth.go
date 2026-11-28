@@ -134,11 +134,14 @@ func (s *AuthService) authenticate(ctx context.Context, req *pb.AuthenticateRequ
 // Login exchanges valid credentials for a revocable, user-scoped API key.
 // Authenticate remains side-effect-free with respect to keys for existing web clients.
 func (s *AuthService) Login(ctx context.Context, req *pb.AuthenticateRequest) (*pb.CreateApiKeyResponse, error) {
+	if req.Email != "" && req.Password != "" && !s.attemptLimits.allow(clientIP(ctx), req.Email, time.Now()) {
+		return nil, status.Error(codes.ResourceExhausted, "too many attempts; retry later")
+	}
 	if !s.loginLimits.acquire(req.GetEmail(), time.Now()) {
 		return nil, status.Error(codes.ResourceExhausted, "too many login requests; retry later")
 	}
 	defer s.loginLimits.release()
-	result, err := s.Authenticate(ctx, req)
+	result, err := s.authenticate(ctx, req)
 	if err != nil {
 		return nil, err
 	}

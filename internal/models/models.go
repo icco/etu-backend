@@ -17,6 +17,7 @@ type Note struct {
 	ExternalID         *string     `gorm:"column:externalId;index"`   // Notion page ID
 	NotionUUID         *string     `gorm:"column:notionUuid;index"`   // Notion post UUID (stored in ID property)
 	LastSyncedToNotion *time.Time  `gorm:"column:lastSyncedToNotion"` // When this note was last pushed to Notion
+	AITaggedAt         *time.Time  `gorm:"column:aiTaggedAt"`
 	Tags               []Tag       `gorm:"many2many:NoteTag;foreignKey:ID;joinForeignKey:noteId;References:ID;joinReferences:tagId"`
 	Images             []NoteImage `gorm:"foreignKey:NoteID"`
 	Audios             []NoteAudio `gorm:"foreignKey:NoteID"`
@@ -29,13 +30,14 @@ func (Note) TableName() string {
 
 // NoteImage represents an image attached to a note
 type NoteImage struct {
-	ID            string    `gorm:"column:id;primaryKey"`
-	NoteID        string    `gorm:"column:noteId;index;not null"`
-	URL           string    `gorm:"column:url;not null"`
-	GCSObjectName string    `gorm:"column:gcsObjectName;not null"` // Object name in GCS for deletion
-	ExtractedText string    `gorm:"column:extractedText;type:text"`
-	MimeType      string    `gorm:"column:mimeType"`
-	CreatedAt     time.Time `gorm:"column:createdAt"`
+	ID            string     `gorm:"column:id;primaryKey"`
+	NoteID        string     `gorm:"column:noteId;index;not null"`
+	URL           string     `gorm:"column:url;not null"`
+	GCSObjectName string     `gorm:"column:gcsObjectName;not null"` // Object name in GCS for deletion
+	ExtractedText string     `gorm:"column:extractedText;type:text"`
+	MimeType      string     `gorm:"column:mimeType"`
+	CreatedAt     time.Time  `gorm:"column:createdAt"`
+	ProcessedAt   *time.Time `gorm:"column:processedAt"`
 }
 
 // TableName specifies the table name for NoteImage
@@ -45,13 +47,14 @@ func (NoteImage) TableName() string {
 
 // NoteAudio represents an audio file attached to a note
 type NoteAudio struct {
-	ID              string    `gorm:"column:id;primaryKey"`
-	NoteID          string    `gorm:"column:noteId;index;not null"`
-	URL             string    `gorm:"column:url;not null"`
-	GCSObjectName   string    `gorm:"column:gcsObjectName;not null"` // Object name in GCS for deletion
-	TranscribedText string    `gorm:"column:transcribedText;type:text"`
-	MimeType        string    `gorm:"column:mimeType"`
-	CreatedAt       time.Time `gorm:"column:createdAt"`
+	ID              string     `gorm:"column:id;primaryKey"`
+	NoteID          string     `gorm:"column:noteId;index;not null"`
+	URL             string     `gorm:"column:url;not null"`
+	GCSObjectName   string     `gorm:"column:gcsObjectName;not null"` // Object name in GCS for deletion
+	TranscribedText string     `gorm:"column:transcribedText;type:text"`
+	MimeType        string     `gorm:"column:mimeType"`
+	CreatedAt       time.Time  `gorm:"column:createdAt"`
+	ProcessedAt     *time.Time `gorm:"column:processedAt"`
 }
 
 // TableName specifies the table name for NoteAudio
@@ -62,9 +65,9 @@ func (NoteAudio) TableName() string {
 // Tag represents a tag in the database
 type Tag struct {
 	ID        string    `gorm:"column:id;primaryKey"`
-	Name      string    `gorm:"column:name"`
+	Name      string    `gorm:"column:name;uniqueIndex:idx_Tag_user_id_name,priority:2"`
 	CreatedAt time.Time `gorm:"column:createdAt"`
-	UserID    string    `gorm:"column:userId;index"`
+	UserID    string    `gorm:"column:userId;index;uniqueIndex:idx_Tag_user_id_name,priority:1"`
 	Count     int       `gorm:"->"` // Computed field, read-only (not stored in DB but scannable from queries)
 }
 
@@ -132,7 +135,7 @@ func (User) TableName() string {
 type ApiKey struct {
 	ID        string     `gorm:"column:id;primaryKey"`
 	Name      string     `gorm:"column:name"`
-	KeyPrefix string     `gorm:"column:keyPrefix"`
+	KeyPrefix string     `gorm:"column:keyPrefix;index"`
 	KeyHash   string     `gorm:"column:keyHash"`
 	UserID    string     `gorm:"column:userId;index"`
 	CreatedAt time.Time  `gorm:"column:createdAt"`
