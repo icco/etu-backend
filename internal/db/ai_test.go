@@ -57,8 +57,8 @@ func TestConsumeAIQuota(t *testing.T) {
 			name:  "under cap",
 			limit: 200,
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`INSERT INTO "AIUsage" \(.+\) SELECT "id", \$1, 1 FROM "User" WHERE "id" = \$2 AND "aiEnabled" AND NOT "disabled" AND "subscriptionStatus" IN \(\$3,\$4,\$5,\$6,\$7,\$8\) ON CONFLICT (.+) DO UPDATE SET "count" = "AIUsage"."count" \+ 1 WHERE "AIUsage"."count" < \$9 RETURNING "count"`).
-					WithArgs(day, testUserID, "active", "trial", "trialing", "pro", "premium", "past_due", 200).
+				mock.ExpectQuery(`INSERT INTO "AIUsage" \(.+\) SELECT "id", \$1, 1 FROM "User" WHERE "id" = \$2 AND "aiEnabled" AND NOT "disabled" AND COALESCE\(\("subscriptionStatus" IN \(\$3,\$4,\$5,\$6,\$7\) AND "subscriptionStatus" <> 'past_due'\) OR \("subscriptionStatus" = 'past_due' AND "pastDueSince" > now\(\) - make_interval\(secs => \$8\)\), false\) ON CONFLICT (.+) DO UPDATE SET "count" = "AIUsage"."count" \+ 1 WHERE "AIUsage"."count" < \$9 RETURNING "count"`).
+					WithArgs(day, testUserID, "active", "trial", "trialing", "pro", "premium", defaultPaywallGrace.Seconds(), 200).
 					WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(5))
 			},
 			want: true,
@@ -68,7 +68,7 @@ func TestConsumeAIQuota(t *testing.T) {
 			limit: 200,
 			setup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectQuery(`INSERT INTO "AIUsage"`).
-					WithArgs(day, testUserID, "active", "trial", "trialing", "pro", "premium", "past_due", 200).
+					WithArgs(day, testUserID, "active", "trial", "trialing", "pro", "premium", defaultPaywallGrace.Seconds(), 200).
 					WillReturnRows(sqlmock.NewRows([]string{"count"}))
 			},
 			want: false,
@@ -117,7 +117,7 @@ func TestConsumeAIQuota(t *testing.T) {
 }
 
 func TestListPendingAIMedia(t *testing.T) {
-	eligible := `JOIN "Note" ON "Note"\."id" = "%[1]s"\."noteId" JOIN "User" ON "User"\."id" = "Note"\."userId" WHERE "%[1]s"\."%[2]s" = \$1 AND "User"\."aiEnabled" AND NOT "User"\."disabled" AND "User"\."subscriptionStatus" IN \(\$2,\$3,\$4,\$5,\$6,\$7\) ORDER BY "Note"\."userId"`
+	eligible := `JOIN "Note" ON "Note"\."id" = "%[1]s"\."noteId" JOIN "User" ON "User"\."id" = "Note"\."userId" WHERE "%[1]s"\."processedAt" IS NULL AND "User"\."aiEnabled" AND NOT "User"\."disabled" AND COALESCE\(\("subscriptionStatus" IN \(\$1,\$2,\$3,\$4,\$5\) AND "subscriptionStatus" <> 'past_due'\) OR \("subscriptionStatus" = 'past_due' AND "pastDueSince" > now\(\) - make_interval\(secs => \$6\)\), false\) ORDER BY "%[1]s"\."createdAt" DESC`
 	tests := []struct {
 		name  string
 		query string
@@ -125,7 +125,7 @@ func TestListPendingAIMedia(t *testing.T) {
 	}{
 		{
 			name:  "images",
-			query: `SELECT "NoteImage"\.\*, "Note"\."userId" AS "ownerId" FROM "NoteImage" ` + fmt.Sprintf(eligible, "NoteImage", "extractedText"),
+			query: `SELECT "NoteImage"\.\*, "Note"\."userId" AS "ownerId" FROM "NoteImage" ` + fmt.Sprintf(eligible, "NoteImage"),
 			run: func(d *DB) ([][2]string, error) {
 				rows, err := d.ListPendingAIImages(context.Background())
 				out := make([][2]string, 0, len(rows))
@@ -137,7 +137,7 @@ func TestListPendingAIMedia(t *testing.T) {
 		},
 		{
 			name:  "audios",
-			query: `SELECT "NoteAudio"\.\*, "Note"\."userId" AS "ownerId" FROM "NoteAudio" ` + fmt.Sprintf(eligible, "NoteAudio", "transcribedText"),
+			query: `SELECT "NoteAudio"\.\*, "Note"\."userId" AS "ownerId" FROM "NoteAudio" ` + fmt.Sprintf(eligible, "NoteAudio"),
 			run: func(d *DB) ([][2]string, error) {
 				rows, err := d.ListPendingAIAudios(context.Background())
 				out := make([][2]string, 0, len(rows))
@@ -160,7 +160,7 @@ func TestListPendingAIMedia(t *testing.T) {
 				t.Fatalf("NewFromConn: %v", err)
 			}
 			mock.ExpectQuery(tt.query).
-				WithArgs("", "active", "trial", "trialing", "pro", "premium", "past_due").
+				WithArgs("active", "trial", "trialing", "pro", "premium", defaultPaywallGrace.Seconds()).
 				WillReturnRows(sqlmock.NewRows([]string{"id", colNoteID, "ownerId"}).
 					AddRow("m1", testNoteID, testUserID).
 					AddRow("m2", testNoteID, testUserID))

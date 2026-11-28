@@ -16,7 +16,15 @@ import (
 // Loggers are sourced from the per-call ctx via gutil/logging.
 type Syncer struct {
 	db     *syncdb.DB
-	notion *notion.Client
+	notion notionAPI
+}
+
+type notionAPI interface {
+	ListAllPosts(ctx context.Context) ([]*notion.Post, error)
+	ListPostsSince(ctx context.Context, since time.Time) ([]*notion.Post, error)
+	CreatePost(ctx context.Context, id, content string, tags []string) (string, error)
+	UpdatePost(ctx context.Context, pageID, content string, tags []string) error
+	ArchivePost(ctx context.Context, pageID string) error
 }
 
 // NewSyncer creates a new Syncer instance.
@@ -89,6 +97,7 @@ func (s *Syncer) SyncUser(ctx context.Context, userID string, fullSync bool) (*R
 			result.Errors++
 			continue
 		}
+		changed := existing != nil && (existing.Content != post.Text || s.tagsChanged(existing.ID, post.Tags))
 
 		_, isNew, upsertErr := s.db.UpsertNoteFromNotion(
 			userID,
@@ -111,15 +120,18 @@ func (s *Syncer) SyncUser(ctx context.Context, userID string, fullSync bool) (*R
 		switch {
 		case isNew:
 			result.Created++
-		case existing != nil && (existing.Content != post.Text || !s.tagsChanged(existing.ID, post.Tags)):
+		case changed:
 			result.Updated++
 		default:
 			result.Unchanged++
 		}
 	}
 
-	if err := s.db.UpdateLastSyncTime(userID, time.Now()); err != nil {
-		l.Warnw("failed to update last sync time", zap.Error(err))
+	// Failed posts must stay inside the next incremental window.
+	if result.Errors == 0 {
+		if err := s.db.UpdateLastSyncTime(userID, start); err != nil {
+			l.Warnw("failed to update last sync time", zap.Error(err))
+		}
 	}
 
 	result.Duration = time.Since(start)

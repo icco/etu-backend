@@ -437,7 +437,7 @@ func TestCreateNote_SQL(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO "Note"`).
 		WithArgs(
 			sqlmock.AnyArg(), "hello", sqlmock.AnyArg(), sqlmock.AnyArg(), userID,
-			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), nil,
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -531,7 +531,7 @@ func TestAddImageToNote_SQL(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(`FOR SHARE OF "User"`).WithArgs(noteID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(testUserID))
 	mock.ExpectExec(`INSERT INTO "NoteImage"`).
-		WithArgs(sqlmock.AnyArg(), noteID, img.URL, img.GCSObjectName, sqlmock.AnyArg(), img.MimeType, sqlmock.AnyArg()).
+		WithArgs(sqlmock.AnyArg(), noteID, img.URL, img.GCSObjectName, sqlmock.AnyArg(), img.MimeType, sqlmock.AnyArg(), nil).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
@@ -708,7 +708,7 @@ func TestAddAudioToNote_SQL(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(`FOR SHARE OF "User"`).WithArgs(noteID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(testUserID))
 	mock.ExpectExec(`INSERT INTO "NoteAudio"`).
-		WithArgs(sqlmock.AnyArg(), noteID, audio.URL, audio.GCSObjectName, sqlmock.AnyArg(), audio.MimeType, sqlmock.AnyArg()).
+		WithArgs(sqlmock.AnyArg(), noteID, audio.URL, audio.GCSObjectName, sqlmock.AnyArg(), audio.MimeType, sqlmock.AnyArg(), nil).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
