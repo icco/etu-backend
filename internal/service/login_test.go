@@ -14,7 +14,6 @@ import (
 	"go.icco.me/etu-backend/internal/db"
 	pb "go.icco.me/etu-backend/proto"
 	"golang.org/x/crypto/bcrypt"
-	"golang.org/x/time/rate"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -40,7 +39,6 @@ func TestLoginLimitsForwardedIPAcrossEmails(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := NewAuthService(database)
-	svc.loginLimits.global = rate.NewLimiter(rate.Inf, 30)
 	ctx := auth.SetAuthContext(context.Background(), "service", "m2m")
 	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("x-etu-client-ip", "192.0.2.1"))
 	for i := range 20 {
