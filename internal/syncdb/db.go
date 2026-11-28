@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"go.icco.me/etu-backend/internal/crypto"
+	etudb "go.icco.me/etu-backend/internal/db"
 	"go.icco.me/etu-backend/internal/models"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -186,41 +186,8 @@ func (db *DB) UpsertNoteFromNotion(userID, notionUUID, pageID, content string, t
 			return fmt.Errorf("failed to clear tag associations: %w", err)
 		}
 
-		// Create/find tags and associate them
-		for _, tagName := range tagNames {
-			tagName = strings.ToLower(strings.TrimSpace(tagName))
-			if tagName == "" {
-				continue
-			}
-
-			var tag Tag
-			result := tx.Where(`"userId" = ? AND LOWER(name) = ?`, userID, tagName).First(&tag)
-			if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-				// Create new tag
-				tag = Tag{
-					ID:        models.GenerateCUID(),
-					Name:      tagName,
-					CreatedAt: time.Now(),
-					UserID:    userID,
-				}
-				if err := tx.Create(&tag).Error; err != nil {
-					return fmt.Errorf("failed to create tag: %w", err)
-				}
-			} else if result.Error != nil {
-				return result.Error
-			}
-
-			// Create association
-			noteTag := NoteTag{NoteID: note.ID, TagID: tag.ID}
-			if err := tx.Create(&noteTag).Error; err != nil {
-				// Ignore duplicate key errors
-				if err.Error() != "ERROR: duplicate key value violates unique constraint" {
-					return fmt.Errorf("failed to associate tag: %w", err)
-				}
-			}
-		}
-
-		return nil
+		_, err := etudb.LinkTags(tx, userID, note.ID, tagNames)
+		return err
 	})
 
 	if err != nil {

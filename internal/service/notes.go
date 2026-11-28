@@ -320,6 +320,9 @@ func (s *NotesService) UpdateNote(ctx context.Context, req *pb.UpdateNoteRequest
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to reload note: %v", err)
 	}
+	if note == nil {
+		return nil, status.Error(codes.NotFound, "note not found")
+	}
 
 	return &pb.UpdateNoteResponse{
 		Note: s.noteToProto(ctx, note),
@@ -340,16 +343,14 @@ func (s *NotesService) DeleteNote(ctx context.Context, req *pb.DeleteNoteRequest
 		return nil, err
 	}
 
-	l := logging.FromContext(ctx)
-
 	images, err := s.db.GetImagesByNoteID(ctx, req.Id)
 	if err != nil {
-		l.Warnw("failed to get images for note before deletion", "note_id", req.Id, zap.Error(err))
+		return nil, status.Errorf(codes.Internal, "failed to get images for note: %v", err)
 	}
 
 	audios, err := s.db.GetAudiosByNoteID(ctx, req.Id)
 	if err != nil {
-		l.Warnw("failed to get audios for note before deletion", "note_id", req.Id, zap.Error(err))
+		return nil, status.Errorf(codes.Internal, "failed to get audios for note: %v", err)
 	}
 
 	deleted, err := s.db.DeleteNote(ctx, req.UserId, req.Id)
@@ -357,6 +358,7 @@ func (s *NotesService) DeleteNote(ctx context.Context, req *pb.DeleteNoteRequest
 		return nil, status.Errorf(codes.Internal, "failed to delete note: %v", err)
 	}
 
+	l := logging.FromContext(ctx)
 	if deleted && s.storage != nil {
 		for _, img := range images {
 			if err := s.storage.DeleteImage(ctx, img.GCSObjectName); err != nil {
@@ -468,6 +470,7 @@ func (s *NotesService) GetRandomNotes(ctx context.Context, req *pb.GetRandomNote
 	if count <= 0 {
 		count = 5 // Default to 5 notes
 	}
+	count = min(count, MaxNotesLimit)
 
 	notes, err := s.db.GetRandomNotes(ctx, req.UserId, count)
 	if err != nil {

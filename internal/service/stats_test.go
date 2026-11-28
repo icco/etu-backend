@@ -195,11 +195,11 @@ func TestGetStatsScope(t *testing.T) {
 				if tt.global {
 					mock.ExpectQuery(`SELECT count\(\*\) FROM "Note"$`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
 					mock.ExpectQuery(`SELECT count\(\*\) FROM "Tag"$`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
-					mock.ExpectQuery(`SELECT "content" FROM "Note" LIMIT`).WillReturnRows(sqlmock.NewRows([]string{"content"}))
+					mock.ExpectQuery(`regexp_matches\(.+'g'\)$`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 				} else {
 					mock.ExpectQuery(`SELECT count\(\*\) FROM "Note" WHERE "userId" = \$1`).WithArgs(tt.wantUserID).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
 					mock.ExpectQuery(`SELECT count\(\*\) FROM "Tag" WHERE "userId" = \$1`).WithArgs(tt.wantUserID).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
-					mock.ExpectQuery(`SELECT "content" FROM "Note" WHERE "userId" = \$1`).WithArgs(tt.wantUserID, sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"content"}))
+					mock.ExpectQuery(`regexp_matches\(.+\) WHERE "userId" = \$1`).WithArgs(tt.wantUserID).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 				}
 			}
 
