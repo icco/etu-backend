@@ -28,6 +28,7 @@ func TestTagDedupPostgres(t *testing.T) {
 		args []any
 	}{
 		{`DROP INDEX "idx_Tag_user_id_name"`, nil},
+		{`ALTER TABLE "Tag" ADD CONSTRAINT "Tag_userId_name_key" UNIQUE ("userId", "name")`, nil},
 		{`INSERT INTO "Note" (id, content, "createdAt", "updatedAt", "userId") VALUES ('n1', 'a', now(), now(), $1), ('n2', 'b', now(), now(), $1), ('n3', 'c', now(), now(), $1)`, []any{alice}},
 		{`INSERT INTO "Tag" (id, name, "createdAt", "userId") VALUES
 			('t-old', 'Go', now() - interval '2 days', $1),
