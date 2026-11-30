@@ -328,18 +328,22 @@ func (db *DB) withNoteData(ctx context.Context, note Note) (*Note, error) {
 
 // CreateNote creates a new note with optional tags
 func (db *DB) CreateNote(ctx context.Context, userID, content string, tagNames []string) (*Note, error) {
+	return db.CreateNoteAt(ctx, userID, content, tagNames, time.Now())
+}
+
+// CreateNoteAt creates a new note with optional tags, dated createdAt rather than the time of the insert.
+func (db *DB) CreateNoteAt(ctx context.Context, userID, content string, tagNames []string, createdAt time.Time) (*Note, error) {
 	var note Note
 
 	err := db.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockActiveUser(tx, userID); err != nil {
 			return err
 		}
-		now := time.Now()
 		note = Note{
 			ID:        models.GenerateCUID(),
 			Content:   content,
-			CreatedAt: now,
-			UpdatedAt: now,
+			CreatedAt: createdAt,
+			UpdatedAt: time.Now(),
 			UserID:    userID,
 		}
 

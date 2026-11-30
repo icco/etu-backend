@@ -1167,3 +1167,29 @@ func TestUpdateUserSubscription_PastDueSince_SQL(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateNoteAt(t *testing.T) {
+	db, mock := newMockDB(t)
+	userID := "alice"
+	written := time.Date(2026, 11, 29, 8, 30, 0, 0, time.UTC)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`FOR SHARE`).WithArgs(userID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(userID))
+	mock.ExpectExec(`INSERT INTO "Note"`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	mock.ExpectQuery(`SELECT (.+) FROM "Tag"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery(`SELECT (.+) FROM "NoteImage"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery(`SELECT (.+) FROM "NoteAudio"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	before := time.Now()
+	note, err := db.CreateNoteAt(context.Background(), userID, "hello", nil, written)
+	if err != nil {
+		t.Fatalf("CreateNoteAt: %v", err)
+	}
+	if !note.CreatedAt.Equal(written) {
+		t.Errorf("CreatedAt = %v, want %v", note.CreatedAt, written)
+	}
+	if note.UpdatedAt.Before(before) {
+		t.Errorf("UpdatedAt = %v, want the time of the insert", note.UpdatedAt)
+	}
+}

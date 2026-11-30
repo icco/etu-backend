@@ -1083,7 +1083,10 @@ type CreateNoteRequest struct {
 	// images are image files to attach during note creation.
 	Images []*ImageUpload `protobuf:"bytes,4,rep,name=images,proto3" json:"images,omitempty"`
 	// audios are audio files to attach during note creation.
-	Audios        []*AudioUpload `protobuf:"bytes,5,rep,name=audios,proto3" json:"audios,omitempty"`
+	Audios []*AudioUpload `protobuf:"bytes,5,rep,name=audios,proto3" json:"audios,omitempty"`
+	// created_at is when the note was written, for a note sent later than that, such as one queued offline.
+	// The server time is used when it is unset or in the future.
+	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1149,6 +1152,13 @@ func (x *CreateNoteRequest) GetImages() []*ImageUpload {
 func (x *CreateNoteRequest) GetAudios() []*AudioUpload {
 	if x != nil {
 		return x.Audios
+	}
+	return nil
+}
+
+func (x *CreateNoteRequest) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
 	}
 	return nil
 }
@@ -3803,13 +3813,15 @@ const file_proto_etu_proto_rawDesc = "" +
 	"\x05notes\x18\x01 \x03(\v2\t.etu.NoteR\x05notes\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x05R\x05total\x12\x14\n" +
 	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12\x16\n" +
-	"\x06offset\x18\x04 \x01(\x05R\x06offset\"\xae\x01\n" +
+	"\x06offset\x18\x04 \x01(\x05R\x06offset\"\xe9\x01\n" +
 	"\x11CreateNoteRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x18\n" +
 	"\acontent\x18\x02 \x01(\tR\acontent\x12\x12\n" +
 	"\x04tags\x18\x03 \x03(\tR\x04tags\x12(\n" +
 	"\x06images\x18\x04 \x03(\v2\x10.etu.ImageUploadR\x06images\x12(\n" +
-	"\x06audios\x18\x05 \x03(\v2\x10.etu.AudioUploadR\x06audios\"3\n" +
+	"\x06audios\x18\x05 \x03(\v2\x10.etu.AudioUploadR\x06audios\x129\n" +
+	"\n" +
+	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"3\n" +
 	"\x12CreateNoteResponse\x12\x1d\n" +
 	"\x04note\x18\x01 \x01(\v2\t.etu.NoteR\x04note\"9\n" +
 	"\x0eGetNoteRequest\x12\x17\n" +
@@ -4126,85 +4138,86 @@ var file_proto_etu_proto_depIdxs = []int32{
 	5,  // 14: etu.ListNotesResponse.notes:type_name -> etu.Note
 	1,  // 15: etu.CreateNoteRequest.images:type_name -> etu.ImageUpload
 	2,  // 16: etu.CreateNoteRequest.audios:type_name -> etu.AudioUpload
-	5,  // 17: etu.CreateNoteResponse.note:type_name -> etu.Note
-	5,  // 18: etu.GetNoteResponse.note:type_name -> etu.Note
-	1,  // 19: etu.UpdateNoteRequest.add_images:type_name -> etu.ImageUpload
-	2,  // 20: etu.UpdateNoteRequest.add_audios:type_name -> etu.AudioUpload
-	5,  // 21: etu.UpdateNoteResponse.note:type_name -> etu.Note
-	5,  // 22: etu.GetRandomNotesResponse.notes:type_name -> etu.Note
-	6,  // 23: etu.ListTagsResponse.tags:type_name -> etu.Tag
-	7,  // 24: etu.RegisterResponse.user:type_name -> etu.User
-	7,  // 25: etu.AuthenticateResponse.user:type_name -> etu.User
-	7,  // 26: etu.GetUserResponse.user:type_name -> etu.User
-	7,  // 27: etu.GetUserByStripeCustomerIdResponse.user:type_name -> etu.User
-	57, // 28: etu.UpdateUserSubscriptionRequest.subscription_end:type_name -> google.protobuf.Timestamp
-	57, // 29: etu.UpdateUserSubscriptionRequest.current_period_start:type_name -> google.protobuf.Timestamp
-	7,  // 30: etu.UpdateUserSubscriptionResponse.user:type_name -> etu.User
-	7,  // 31: etu.UpdateUserStripeCustomerResponse.user:type_name -> etu.User
-	8,  // 32: etu.CreateApiKeyResponse.api_key:type_name -> etu.ApiKey
-	8,  // 33: etu.ListApiKeysResponse.api_keys:type_name -> etu.ApiKey
-	7,  // 34: etu.GetUserSettingsResponse.user:type_name -> etu.User
-	1,  // 35: etu.UpdateUserSettingsRequest.profile_image_upload:type_name -> etu.ImageUpload
-	7,  // 36: etu.UpdateUserSettingsResponse.user:type_name -> etu.User
-	7,  // 37: etu.ExportDataResponse.user:type_name -> etu.User
-	6,  // 38: etu.ExportDataResponse.tag:type_name -> etu.Tag
-	5,  // 39: etu.ExportDataResponse.note:type_name -> etu.Note
-	7,  // 40: etu.VerifyPlayPurchaseResponse.user:type_name -> etu.User
-	9,  // 41: etu.NotesService.ListNotes:input_type -> etu.ListNotesRequest
-	11, // 42: etu.NotesService.CreateNote:input_type -> etu.CreateNoteRequest
-	13, // 43: etu.NotesService.GetNote:input_type -> etu.GetNoteRequest
-	15, // 44: etu.NotesService.UpdateNote:input_type -> etu.UpdateNoteRequest
-	17, // 45: etu.NotesService.DeleteNote:input_type -> etu.DeleteNoteRequest
-	19, // 46: etu.NotesService.GetRandomNotes:input_type -> etu.GetRandomNotesRequest
-	21, // 47: etu.TagsService.ListTags:input_type -> etu.ListTagsRequest
-	23, // 48: etu.AuthService.Register:input_type -> etu.RegisterRequest
-	25, // 49: etu.AuthService.Authenticate:input_type -> etu.AuthenticateRequest
-	25, // 50: etu.AuthService.Login:input_type -> etu.AuthenticateRequest
-	27, // 51: etu.AuthService.GetUser:input_type -> etu.GetUserRequest
-	29, // 52: etu.AuthService.GetUserByStripeCustomerId:input_type -> etu.GetUserByStripeCustomerIdRequest
-	31, // 53: etu.AuthService.UpdateUserSubscription:input_type -> etu.UpdateUserSubscriptionRequest
-	33, // 54: etu.AuthService.UpdateUserStripeCustomer:input_type -> etu.UpdateUserStripeCustomerRequest
-	35, // 55: etu.ApiKeysService.CreateApiKey:input_type -> etu.CreateApiKeyRequest
-	37, // 56: etu.ApiKeysService.ListApiKeys:input_type -> etu.ListApiKeysRequest
-	39, // 57: etu.ApiKeysService.DeleteApiKey:input_type -> etu.DeleteApiKeyRequest
-	41, // 58: etu.ApiKeysService.VerifyApiKey:input_type -> etu.VerifyApiKeyRequest
-	43, // 59: etu.UserSettingsService.GetUserSettings:input_type -> etu.GetUserSettingsRequest
-	45, // 60: etu.UserSettingsService.UpdateUserSettings:input_type -> etu.UpdateUserSettingsRequest
-	49, // 61: etu.UserSettingsService.GetProfileImageURL:input_type -> etu.GetProfileImageURLRequest
-	47, // 62: etu.StatsService.GetStats:input_type -> etu.GetStatsRequest
-	51, // 63: etu.AccountService.DeleteAccount:input_type -> etu.DeleteAccountRequest
-	53, // 64: etu.AccountService.ExportData:input_type -> etu.ExportDataRequest
-	55, // 65: etu.BillingService.VerifyPlayPurchase:input_type -> etu.VerifyPlayPurchaseRequest
-	10, // 66: etu.NotesService.ListNotes:output_type -> etu.ListNotesResponse
-	12, // 67: etu.NotesService.CreateNote:output_type -> etu.CreateNoteResponse
-	14, // 68: etu.NotesService.GetNote:output_type -> etu.GetNoteResponse
-	16, // 69: etu.NotesService.UpdateNote:output_type -> etu.UpdateNoteResponse
-	18, // 70: etu.NotesService.DeleteNote:output_type -> etu.DeleteNoteResponse
-	20, // 71: etu.NotesService.GetRandomNotes:output_type -> etu.GetRandomNotesResponse
-	22, // 72: etu.TagsService.ListTags:output_type -> etu.ListTagsResponse
-	24, // 73: etu.AuthService.Register:output_type -> etu.RegisterResponse
-	26, // 74: etu.AuthService.Authenticate:output_type -> etu.AuthenticateResponse
-	36, // 75: etu.AuthService.Login:output_type -> etu.CreateApiKeyResponse
-	28, // 76: etu.AuthService.GetUser:output_type -> etu.GetUserResponse
-	30, // 77: etu.AuthService.GetUserByStripeCustomerId:output_type -> etu.GetUserByStripeCustomerIdResponse
-	32, // 78: etu.AuthService.UpdateUserSubscription:output_type -> etu.UpdateUserSubscriptionResponse
-	34, // 79: etu.AuthService.UpdateUserStripeCustomer:output_type -> etu.UpdateUserStripeCustomerResponse
-	36, // 80: etu.ApiKeysService.CreateApiKey:output_type -> etu.CreateApiKeyResponse
-	38, // 81: etu.ApiKeysService.ListApiKeys:output_type -> etu.ListApiKeysResponse
-	40, // 82: etu.ApiKeysService.DeleteApiKey:output_type -> etu.DeleteApiKeyResponse
-	42, // 83: etu.ApiKeysService.VerifyApiKey:output_type -> etu.VerifyApiKeyResponse
-	44, // 84: etu.UserSettingsService.GetUserSettings:output_type -> etu.GetUserSettingsResponse
-	46, // 85: etu.UserSettingsService.UpdateUserSettings:output_type -> etu.UpdateUserSettingsResponse
-	50, // 86: etu.UserSettingsService.GetProfileImageURL:output_type -> etu.GetProfileImageURLResponse
-	48, // 87: etu.StatsService.GetStats:output_type -> etu.GetStatsResponse
-	52, // 88: etu.AccountService.DeleteAccount:output_type -> etu.DeleteAccountResponse
-	54, // 89: etu.AccountService.ExportData:output_type -> etu.ExportDataResponse
-	56, // 90: etu.BillingService.VerifyPlayPurchase:output_type -> etu.VerifyPlayPurchaseResponse
-	66, // [66:91] is the sub-list for method output_type
-	41, // [41:66] is the sub-list for method input_type
-	41, // [41:41] is the sub-list for extension type_name
-	41, // [41:41] is the sub-list for extension extendee
-	0,  // [0:41] is the sub-list for field type_name
+	57, // 17: etu.CreateNoteRequest.created_at:type_name -> google.protobuf.Timestamp
+	5,  // 18: etu.CreateNoteResponse.note:type_name -> etu.Note
+	5,  // 19: etu.GetNoteResponse.note:type_name -> etu.Note
+	1,  // 20: etu.UpdateNoteRequest.add_images:type_name -> etu.ImageUpload
+	2,  // 21: etu.UpdateNoteRequest.add_audios:type_name -> etu.AudioUpload
+	5,  // 22: etu.UpdateNoteResponse.note:type_name -> etu.Note
+	5,  // 23: etu.GetRandomNotesResponse.notes:type_name -> etu.Note
+	6,  // 24: etu.ListTagsResponse.tags:type_name -> etu.Tag
+	7,  // 25: etu.RegisterResponse.user:type_name -> etu.User
+	7,  // 26: etu.AuthenticateResponse.user:type_name -> etu.User
+	7,  // 27: etu.GetUserResponse.user:type_name -> etu.User
+	7,  // 28: etu.GetUserByStripeCustomerIdResponse.user:type_name -> etu.User
+	57, // 29: etu.UpdateUserSubscriptionRequest.subscription_end:type_name -> google.protobuf.Timestamp
+	57, // 30: etu.UpdateUserSubscriptionRequest.current_period_start:type_name -> google.protobuf.Timestamp
+	7,  // 31: etu.UpdateUserSubscriptionResponse.user:type_name -> etu.User
+	7,  // 32: etu.UpdateUserStripeCustomerResponse.user:type_name -> etu.User
+	8,  // 33: etu.CreateApiKeyResponse.api_key:type_name -> etu.ApiKey
+	8,  // 34: etu.ListApiKeysResponse.api_keys:type_name -> etu.ApiKey
+	7,  // 35: etu.GetUserSettingsResponse.user:type_name -> etu.User
+	1,  // 36: etu.UpdateUserSettingsRequest.profile_image_upload:type_name -> etu.ImageUpload
+	7,  // 37: etu.UpdateUserSettingsResponse.user:type_name -> etu.User
+	7,  // 38: etu.ExportDataResponse.user:type_name -> etu.User
+	6,  // 39: etu.ExportDataResponse.tag:type_name -> etu.Tag
+	5,  // 40: etu.ExportDataResponse.note:type_name -> etu.Note
+	7,  // 41: etu.VerifyPlayPurchaseResponse.user:type_name -> etu.User
+	9,  // 42: etu.NotesService.ListNotes:input_type -> etu.ListNotesRequest
+	11, // 43: etu.NotesService.CreateNote:input_type -> etu.CreateNoteRequest
+	13, // 44: etu.NotesService.GetNote:input_type -> etu.GetNoteRequest
+	15, // 45: etu.NotesService.UpdateNote:input_type -> etu.UpdateNoteRequest
+	17, // 46: etu.NotesService.DeleteNote:input_type -> etu.DeleteNoteRequest
+	19, // 47: etu.NotesService.GetRandomNotes:input_type -> etu.GetRandomNotesRequest
+	21, // 48: etu.TagsService.ListTags:input_type -> etu.ListTagsRequest
+	23, // 49: etu.AuthService.Register:input_type -> etu.RegisterRequest
+	25, // 50: etu.AuthService.Authenticate:input_type -> etu.AuthenticateRequest
+	25, // 51: etu.AuthService.Login:input_type -> etu.AuthenticateRequest
+	27, // 52: etu.AuthService.GetUser:input_type -> etu.GetUserRequest
+	29, // 53: etu.AuthService.GetUserByStripeCustomerId:input_type -> etu.GetUserByStripeCustomerIdRequest
+	31, // 54: etu.AuthService.UpdateUserSubscription:input_type -> etu.UpdateUserSubscriptionRequest
+	33, // 55: etu.AuthService.UpdateUserStripeCustomer:input_type -> etu.UpdateUserStripeCustomerRequest
+	35, // 56: etu.ApiKeysService.CreateApiKey:input_type -> etu.CreateApiKeyRequest
+	37, // 57: etu.ApiKeysService.ListApiKeys:input_type -> etu.ListApiKeysRequest
+	39, // 58: etu.ApiKeysService.DeleteApiKey:input_type -> etu.DeleteApiKeyRequest
+	41, // 59: etu.ApiKeysService.VerifyApiKey:input_type -> etu.VerifyApiKeyRequest
+	43, // 60: etu.UserSettingsService.GetUserSettings:input_type -> etu.GetUserSettingsRequest
+	45, // 61: etu.UserSettingsService.UpdateUserSettings:input_type -> etu.UpdateUserSettingsRequest
+	49, // 62: etu.UserSettingsService.GetProfileImageURL:input_type -> etu.GetProfileImageURLRequest
+	47, // 63: etu.StatsService.GetStats:input_type -> etu.GetStatsRequest
+	51, // 64: etu.AccountService.DeleteAccount:input_type -> etu.DeleteAccountRequest
+	53, // 65: etu.AccountService.ExportData:input_type -> etu.ExportDataRequest
+	55, // 66: etu.BillingService.VerifyPlayPurchase:input_type -> etu.VerifyPlayPurchaseRequest
+	10, // 67: etu.NotesService.ListNotes:output_type -> etu.ListNotesResponse
+	12, // 68: etu.NotesService.CreateNote:output_type -> etu.CreateNoteResponse
+	14, // 69: etu.NotesService.GetNote:output_type -> etu.GetNoteResponse
+	16, // 70: etu.NotesService.UpdateNote:output_type -> etu.UpdateNoteResponse
+	18, // 71: etu.NotesService.DeleteNote:output_type -> etu.DeleteNoteResponse
+	20, // 72: etu.NotesService.GetRandomNotes:output_type -> etu.GetRandomNotesResponse
+	22, // 73: etu.TagsService.ListTags:output_type -> etu.ListTagsResponse
+	24, // 74: etu.AuthService.Register:output_type -> etu.RegisterResponse
+	26, // 75: etu.AuthService.Authenticate:output_type -> etu.AuthenticateResponse
+	36, // 76: etu.AuthService.Login:output_type -> etu.CreateApiKeyResponse
+	28, // 77: etu.AuthService.GetUser:output_type -> etu.GetUserResponse
+	30, // 78: etu.AuthService.GetUserByStripeCustomerId:output_type -> etu.GetUserByStripeCustomerIdResponse
+	32, // 79: etu.AuthService.UpdateUserSubscription:output_type -> etu.UpdateUserSubscriptionResponse
+	34, // 80: etu.AuthService.UpdateUserStripeCustomer:output_type -> etu.UpdateUserStripeCustomerResponse
+	36, // 81: etu.ApiKeysService.CreateApiKey:output_type -> etu.CreateApiKeyResponse
+	38, // 82: etu.ApiKeysService.ListApiKeys:output_type -> etu.ListApiKeysResponse
+	40, // 83: etu.ApiKeysService.DeleteApiKey:output_type -> etu.DeleteApiKeyResponse
+	42, // 84: etu.ApiKeysService.VerifyApiKey:output_type -> etu.VerifyApiKeyResponse
+	44, // 85: etu.UserSettingsService.GetUserSettings:output_type -> etu.GetUserSettingsResponse
+	46, // 86: etu.UserSettingsService.UpdateUserSettings:output_type -> etu.UpdateUserSettingsResponse
+	50, // 87: etu.UserSettingsService.GetProfileImageURL:output_type -> etu.GetProfileImageURLResponse
+	48, // 88: etu.StatsService.GetStats:output_type -> etu.GetStatsResponse
+	52, // 89: etu.AccountService.DeleteAccount:output_type -> etu.DeleteAccountResponse
+	54, // 90: etu.AccountService.ExportData:output_type -> etu.ExportDataResponse
+	56, // 91: etu.BillingService.VerifyPlayPurchase:output_type -> etu.VerifyPlayPurchaseResponse
+	67, // [67:92] is the sub-list for method output_type
+	42, // [42:67] is the sub-list for method input_type
+	42, // [42:42] is the sub-list for extension type_name
+	42, // [42:42] is the sub-list for extension extendee
+	0,  // [0:42] is the sub-list for field type_name
 }
 
 func init() { file_proto_etu_proto_init() }
