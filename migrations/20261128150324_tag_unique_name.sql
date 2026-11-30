@@ -1,8 +1,7 @@
 DO $$ BEGIN LOCK TABLE "Tag", "NoteTag", "note_tags" IN SHARE ROW EXCLUSIVE MODE; END $$;
-UPDATE "Tag" SET "name" = lower(trim("name")) WHERE "name" <> lower(trim("name"));
 CREATE TEMP TABLE "tag_merge" AS
 SELECT "id", "keeper" FROM (
-  SELECT "id", first_value("id") OVER (PARTITION BY "userId", "name" ORDER BY "createdAt" NULLS LAST, "id") AS "keeper"
+  SELECT "id", first_value("id") OVER (PARTITION BY "userId", lower(trim("name")) ORDER BY "createdAt" NULLS LAST, "id") AS "keeper"
   FROM "Tag" WHERE "userId" IS NOT NULL AND "name" IS NOT NULL
 ) t WHERE "id" <> "keeper";
 INSERT INTO "NoteTag" ("noteId", "tagId")
@@ -15,5 +14,6 @@ ON CONFLICT DO NOTHING;
 DELETE FROM "note_tags" nt USING "tag_merge" m WHERE nt."tag_id" = m."id";
 DELETE FROM "Tag" t USING "tag_merge" m WHERE t."id" = m."id";
 DROP TABLE "tag_merge";
+UPDATE "Tag" SET "name" = lower(trim("name")) WHERE "name" <> lower(trim("name"));
 -- Create index "idx_Tag_user_id_name" to table: "Tag"
 CREATE UNIQUE INDEX "idx_Tag_user_id_name" ON "Tag" ("userId", "name");
