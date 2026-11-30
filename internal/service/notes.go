@@ -137,7 +137,7 @@ func (s *NotesService) CreateNote(ctx context.Context, req *pb.CreateNoteRequest
 		return nil, err
 	}
 
-	note, err := s.db.CreateNote(ctx, req.UserId, req.Content, req.Tags)
+	note, err := s.db.CreateNoteAt(ctx, req.UserId, req.Content, req.Tags, noteCreatedAt(req.GetCreatedAt(), time.Now()))
 	if err != nil {
 		if errors.Is(err, db.ErrUserDisabled) {
 			return nil, status.Error(codes.FailedPrecondition, "account is disabled")
@@ -152,6 +152,14 @@ func (s *NotesService) CreateNote(ctx context.Context, req *pb.CreateNoteRequest
 	return &pb.CreateNoteResponse{
 		Note: s.noteToProto(ctx, note),
 	}, nil
+}
+
+// A missing, invalid, or future time falls back to now, so a client with a wrong clock still saves its note.
+func noteCreatedAt(requested *timestamppb.Timestamp, now time.Time) time.Time {
+	if !requested.IsValid() || requested.AsTime().After(now) {
+		return now
+	}
+	return requested.AsTime()
 }
 
 // validateImage validates the image MIME type and size

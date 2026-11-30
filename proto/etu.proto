@@ -225,6 +225,9 @@ message CreateNoteRequest {
   repeated ImageUpload images = 4;
   // audios are audio files to attach during note creation.
   repeated AudioUpload audios = 5;
+  // created_at is when the note was written, for a note sent later than that, such as one queued offline.
+  // The server time is used when it is unset or in the future.
+  google.protobuf.Timestamp created_at = 6;
 }
 
 // CreateNoteResponse returns the created note.
