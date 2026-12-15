@@ -14,6 +14,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/unrolled/secure"
 	"go.icco.me/etu-backend/internal/ai"
 	"go.icco.me/etu-backend/internal/auth"
 	"go.icco.me/etu-backend/internal/billing"
@@ -296,6 +297,9 @@ func run(log *zap.SugaredLogger) error {
 	return nil
 }
 
+// csp allows nothing because every HTTP route returns JSON or plain text.
+const csp = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
 // newHealthHandler creates an HTTP handler for health check and metrics
 // endpoints. metrics is the Prometheus exposition handler for the OTel
 // meter provider configured in main. rtdn serves Google Play real-time
@@ -350,7 +354,7 @@ func newHealthHandler(log *zap.SugaredLogger, metrics, rtdn http.Handler) http.H
 		}
 	})
 
-	return mux
+	return secure.New(secure.Options{ContentSecurityPolicy: csp}).Handler(mux)
 }
 
 var publicMethods = map[string]bool{

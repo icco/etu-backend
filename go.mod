@@ -13,6 +13,7 @@ require (
 	github.com/jomei/notionapi v1.13.3
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stripe/stripe-go/v87 v87.2.0
+	github.com/unrolled/secure v1.18.0
 	go.icco.me/gutil v1.1.2
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0
