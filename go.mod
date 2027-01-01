@@ -12,7 +12,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jomei/notionapi v1.13.3
 	github.com/prometheus/client_golang v1.25.0
-	github.com/stripe/stripe-go/v87 v87.2.0
+	github.com/stripe/stripe-go/v87 v87.3.0
 	github.com/unrolled/secure v1.18.0
 	go.icco.me/gutil v1.1.4
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.73.0
@@ -24,7 +24,7 @@ require (
 	golang.org/x/crypto v0.62.0
 	golang.org/x/time v0.16.0
 	google.golang.org/api v0.319.0
-	google.golang.org/genai v1.84.0
+	google.golang.org/genai v1.85.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
